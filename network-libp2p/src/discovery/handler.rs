@@ -1,5 +1,7 @@
+#[cfg(feature = "autonat")]
+use std::collections::HashSet;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     future::Future as _,
     pin::Pin,
     sync::Arc,
@@ -15,12 +17,13 @@ use libp2p::{
     swarm::{
         handler::{
             ConnectionEvent, DialUpgradeError, FullyNegotiatedInbound, FullyNegotiatedOutbound,
-            ProtocolSupport,
         },
         ConnectionHandler, ConnectionHandlerEvent, Stream, SubstreamProtocol,
     },
-    Multiaddr, PeerId, StreamProtocol,
+    Multiaddr, PeerId,
 };
+#[cfg(feature = "autonat")]
+use libp2p::{swarm::handler::ProtocolSupport, StreamProtocol};
 use nimiq_hash::Blake2bHash;
 use nimiq_network_interface::peer_info::Services;
 use nimiq_serde::{DeserializeError, Serialize as _};
@@ -36,6 +39,7 @@ use super::{
     peer_contacts::{PeerContactBook, PeerContactError, SignedPeerContact},
     protocol::{ChallengeNonce, DiscoveryMessage, DiscoveryProtocol},
 };
+#[cfg(feature = "autonat")]
 use crate::{AUTONAT_DIAL_BACK_PROTOCOL, AUTONAT_DIAL_REQUEST_PROTOCOL};
 
 #[derive(Debug)]
@@ -286,16 +290,21 @@ impl Handler {
         }
     }
 
-    /// Report to all the ConnectionHandlers that the remote peer supports the AutoNAT V2 client and server protocols
+    /// Report to all the ConnectionHandlers that the remote peer supports the AutoNAT V2 client and server protocols.
+    /// This is a no-op if the `autonat` feature is disabled.
     fn report_remote_autonat_support(&mut self) {
-        let mut stream_protocols = HashSet::new();
-        stream_protocols.insert(StreamProtocol::new(AUTONAT_DIAL_REQUEST_PROTOCOL));
-        stream_protocols.insert(StreamProtocol::new(AUTONAT_DIAL_BACK_PROTOCOL));
+        #[cfg(feature = "autonat")]
+        {
+            let stream_protocols = HashSet::from([
+                StreamProtocol::new(AUTONAT_DIAL_REQUEST_PROTOCOL),
+                StreamProtocol::new(AUTONAT_DIAL_BACK_PROTOCOL),
+            ]);
 
-        self.events
-            .push_back(ConnectionHandlerEvent::ReportRemoteProtocols(
-                ProtocolSupport::Added(stream_protocols),
-            ));
+            self.events
+                .push_back(ConnectionHandlerEvent::ReportRemoteProtocols(
+                    ProtocolSupport::Added(stream_protocols),
+                ));
+        }
     }
 
     fn fail_closed(&mut self, error: Error) {
