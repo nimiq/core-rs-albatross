@@ -1,9 +1,17 @@
-use std::{collections::HashMap, num::NonZeroU8, sync::Arc, time::Duration};
+#[cfg(feature = "kad")]
+use std::num::NonZeroU8;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use futures::StreamExt;
 use instant::Instant;
 #[cfg(feature = "autonat")]
 use libp2p::autonat;
+#[cfg(feature = "kad")]
+use libp2p::kad::{
+    self, store::RecordStore, BootstrapError, BootstrapOk, GetRecordError, GetRecordOk,
+    InboundRequest, Mode, ProgressStep, PutRecordError, PutRecordOk, QueryId, QueryResult,
+    QueryStats, Quorum, Record,
+};
 #[cfg(all(target_family = "wasm", not(feature = "tokio-websocket")))]
 use libp2p::websocket_websys;
 use libp2p::{
@@ -14,11 +22,6 @@ use libp2p::{
     },
     gossipsub,
     identity::Keypair,
-    kad::{
-        self, store::RecordStore, BootstrapError, BootstrapOk, GetRecordError, GetRecordOk,
-        InboundRequest, Mode, ProgressStep, PutRecordError, PutRecordOk, QueryId, QueryResult,
-        QueryStats, Quorum, Record,
-    },
     noise, ping,
     request_response::{
         self, InboundFailure, InboundRequestId, OutboundFailure, OutboundRequestId, ResponseChannel,
@@ -49,14 +52,16 @@ use crate::network_metrics::NetworkMetrics;
 #[cfg(feature = "kad")]
 use crate::rate_limiting::RateLimitConfig;
 use crate::{
-    behaviour, dht,
+    behaviour,
     discovery::{self, peer_contacts::PeerContactBook},
-    network_types::{
-        DhtBootStrapState, DhtRecord, DhtResults, GossipsubTopicInfo, NetworkAction, TaskState,
-        ValidateMessage,
-    },
+    network_types::{GossipsubTopicInfo, NetworkAction, TaskState, ValidateMessage},
     rate_limiting::{RateLimitId, RateLimits},
     Config, NetworkError, TlsConfig,
+};
+#[cfg(feature = "kad")]
+use crate::{
+    dht,
+    network_types::{DhtBootStrapState, DhtRecord, DhtResults},
 };
 
 type NimiqSwarm = Swarm<behaviour::Behaviour>;
@@ -116,7 +121,7 @@ pub(crate) fn new_swarm(
     config: Config,
     contacts: Arc<RwLock<PeerContactBook>>,
     peer_score_params: gossipsub::PeerScoreParams,
-    force_dht_server_mode: bool,
+    #[cfg(feature = "kad")] force_dht_server_mode: bool,
 ) -> Swarm<behaviour::Behaviour> {
     let keypair = config.keypair.clone();
     let transport = new_transport(
@@ -127,8 +132,13 @@ pub(crate) fn new_swarm(
     )
     .unwrap();
 
-    let behaviour =
-        behaviour::Behaviour::new(config, contacts, peer_score_params, force_dht_server_mode);
+    let behaviour = behaviour::Behaviour::new(
+        config,
+        contacts,
+        peer_score_params,
+        #[cfg(feature = "kad")]
+        force_dht_server_mode,
+    );
 
     // TODO add proper config
     #[cfg(not(target_family = "wasm"))]
@@ -159,12 +169,14 @@ pub(crate) async fn swarm_task(
     mut update_scores: Interval,
     contacts: Arc<RwLock<PeerContactBook>>,
     #[cfg(feature = "kad")] dht_verifier: impl dht::Verifier,
-    force_dht_server_mode: bool,
-    dht_quorum: NonZeroU8,
+    #[cfg(feature = "kad")] force_dht_server_mode: bool,
+    #[cfg(feature = "kad")] dht_quorum: NonZeroU8,
     #[cfg(feature = "metrics")] metrics: Arc<NetworkMetrics>,
 ) {
     let mut task_state = TaskState {
+        #[cfg(feature = "kad")]
         dht_server_mode: force_dht_server_mode,
+        #[cfg(feature = "kad")]
         dht_quorum: dht_quorum.into(),
         ..Default::default()
     };
@@ -332,8 +344,10 @@ fn handle_event(event: SwarmEvent<behaviour::BehaviourEvent>, event_info: EventI
             peer_id,
             endpoint,
             num_established,
+            #[cfg(feature = "kad")]
             concurrent_dial_errors,
             established_in,
+            ..
         } => {
             debug!(
                 %connection_id,
@@ -345,6 +359,7 @@ fn handle_event(event: SwarmEvent<behaviour::BehaviourEvent>, event_info: EventI
                 "Connection established",
             );
 
+            #[cfg(feature = "kad")]
             if let Some(dial_errors) = concurrent_dial_errors {
                 for (addr, error) in dial_errors {
                     trace!(%peer_id, address = %addr, %error, "Removing addresses that caused dial failures");
@@ -356,6 +371,7 @@ fn handle_event(event: SwarmEvent<behaviour::BehaviourEvent>, event_info: EventI
             }
 
             // Save dialed peer addresses
+            #[cfg(feature = "kad")]
             if endpoint.is_dialer() {
                 let listen_addr = endpoint.get_remote_address();
 
@@ -400,6 +416,7 @@ fn handle_event(event: SwarmEvent<behaviour::BehaviourEvent>, event_info: EventI
             // Remove Peer
             if num_established == 0 {
                 event_info.connected_peers.write().remove(&peer_id);
+                #[cfg(feature = "kad")]
                 event_info.swarm.behaviour_mut().remove_peer(peer_id);
                 // The peer's budget stays spent until it has refilled, whether it reconnects or
                 // not, see `TokenBuckets`. Only the buckets that are full again are dropped, for
@@ -1235,12 +1252,12 @@ fn perform_action(action: NetworkAction, swarm: &mut NimiqSwarm, state: &mut Tas
             let result = swarm.dial(dial_opts).map_err(Into::into);
             output.send(result).ok();
         }
+        #[cfg(feature = "kad")]
         NetworkAction::DhtGet { key, output } => {
-            #[cfg(feature = "kad")]
             let query_id = swarm.behaviour_mut().dht.get_record(key.into());
-            #[cfg(feature = "kad")]
             state.dht_gets.insert(query_id, output);
         }
+        #[cfg(feature = "kad")]
         NetworkAction::DhtPut { key, value, output } => {
             let local_peer_id = Swarm::local_peer_id(swarm);
 
@@ -1251,7 +1268,6 @@ fn perform_action(action: NetworkAction, swarm: &mut NimiqSwarm, state: &mut Tas
                 expires: None, // This only affects local storage. Records are replicated with configured TTL.
             };
 
-            #[cfg(feature = "kad")]
             match swarm.behaviour_mut().dht.put_record(record, Quorum::One) {
                 Ok(query_id) => {
                     // Remember put operation to resolve when we receive a `QueryResult::PutRecord`

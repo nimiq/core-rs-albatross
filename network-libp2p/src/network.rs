@@ -25,18 +25,21 @@ use nimiq_network_interface::{
 };
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_time::{interval, timeout};
+#[cfg(feature = "kad")]
+use nimiq_utils::tagged_signing::TaggedSigned;
 use nimiq_utils::{
     spawn,
-    tagged_signing::{TaggedKeyPair, TaggedSignable, TaggedSigned},
+    tagged_signing::{TaggedKeyPair, TaggedSignable},
 };
 use parking_lot::RwLock;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
+#[cfg(feature = "kad")]
+use crate::dht;
 #[cfg(feature = "metrics")]
 use crate::network_metrics::NetworkMetrics;
 use crate::{
-    dht,
     discovery::peer_contacts::PeerContactBook,
     network_types::{GossipsubId, NetworkAction, ValidateMessage},
     rate_limiting::RateLimitConfig,
@@ -95,17 +98,20 @@ impl Network {
             ip_colocation_factor_threshold: 20.0,
             ..Default::default()
         };
+        #[cfg(feature = "kad")]
         let dht_quorum = config.dht_quorum;
         let buffer_size = config.network_buffer_size;
         // Only force the server mode if we are doing a memory transport.
         // Otherwise expect the regular flow: DHT will get in server mode once a confirmed address is obtained using Autonat.
         // In memory transport we don't have a mechanism that sets the DHT in server mode such as confirming an address
         // with Autonat. This is because Autonat v1 only works with IP addresses.
+        #[cfg(feature = "kad")]
         let force_dht_server_mode = config.memory_transport;
         let swarm = new_swarm(
             config,
             Arc::clone(&contacts),
             params.clone(),
+            #[cfg(feature = "kad")]
             force_dht_server_mode,
         );
 
@@ -131,7 +137,9 @@ impl Network {
             Arc::clone(&contacts),
             #[cfg(feature = "kad")]
             dht_verifier,
+            #[cfg(feature = "kad")]
             force_dht_server_mode,
+            #[cfg(feature = "kad")]
             dht_quorum,
             #[cfg(feature = "metrics")]
             metrics.clone(),
@@ -643,6 +651,17 @@ impl NetworkInterface for Network {
             .expect("Failed to send reported message validation result: receiver hung up");
     }
 
+    #[cfg(not(feature = "kad"))]
+    async fn dht_get<K, V, T>(&self, _k: &K) -> Result<Option<V>, Self::Error>
+    where
+        K: AsRef<[u8]> + Send + Sync,
+        V: Deserialize + Send + Sync + TaggedSignable + Ord,
+        T: TaggedKeyPair + Send + Sync + Serialize + Deserialize,
+    {
+        Err(NetworkError::DhtDisabled)
+    }
+
+    #[cfg(feature = "kad")]
     async fn dht_get<K, V, T>(&self, k: &K) -> Result<Option<V>, Self::Error>
     where
         K: AsRef<[u8]> + Send + Sync,
@@ -667,6 +686,17 @@ impl NetworkInterface for Network {
         Ok(Some(signed_record.record))
     }
 
+    #[cfg(not(feature = "kad"))]
+    async fn dht_put<K, V, T>(&self, _k: &K, _v: &V, _keypair: &T) -> Result<(), Self::Error>
+    where
+        K: AsRef<[u8]> + Send + Sync,
+        V: Serialize + Send + Sync + TaggedSignable + Clone + Ord,
+        T: TaggedKeyPair + Send + Sync + Serialize + Deserialize,
+    {
+        Err(NetworkError::DhtDisabled)
+    }
+
+    #[cfg(feature = "kad")]
     async fn dht_put<K, V, T>(&self, k: &K, v: &V, keypair: &T) -> Result<(), Self::Error>
     where
         K: AsRef<[u8]> + Send + Sync,

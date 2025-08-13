@@ -6,6 +6,7 @@ mod autonat;
 mod behaviour;
 mod config;
 mod connection_pool;
+#[cfg(feature = "kad")]
 pub mod dht;
 pub mod discovery;
 pub mod dispatch;
@@ -20,6 +21,7 @@ mod swarm;
 mod utils;
 
 pub const DISCOVERY_PROTOCOL: &str = "/nimiq/discovery/0.0.1";
+#[cfg(feature = "kad")]
 pub const DHT_PROTOCOL: &str = "/nimiq/kad/0.0.1";
 #[cfg(feature = "autonat")]
 pub const AUTONAT_DIAL_REQUEST_PROTOCOL: &str = "/libp2p/autonat/2/dial-request";

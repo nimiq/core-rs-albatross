@@ -2,12 +2,14 @@ use std::{iter, sync::Arc};
 
 #[cfg(feature = "autonat")]
 use libp2p::autonat::v2::{self as autonat, client::Config as AutonatConfig};
+#[cfg(feature = "kad")]
+use libp2p::kad::{self, store::MemoryStore};
+#[cfg(any(feature = "autonat", feature = "kad"))]
+use libp2p::Multiaddr;
+#[cfg(feature = "kad")]
+use libp2p::PeerId;
 use libp2p::{
-    connection_limits, gossipsub,
-    kad::{self, store::MemoryStore},
-    ping, request_response,
-    swarm::NetworkBehaviour,
-    Multiaddr, PeerId, StreamProtocol,
+    connection_limits, gossipsub, ping, request_response, swarm::NetworkBehaviour, StreamProtocol,
 };
 use parking_lot::RwLock;
 
@@ -51,19 +53,21 @@ impl Behaviour {
         config: Config,
         contacts: Arc<RwLock<PeerContactBook>>,
         peer_score_params: gossipsub::PeerScoreParams,
-        force_dht_server_mode: bool,
+        #[cfg(feature = "kad")] force_dht_server_mode: bool,
     ) -> Self {
         let public_key = config.keypair.public();
         let peer_id = public_key.to_peer_id();
 
         // DHT behaviour
-        let store = MemoryStore::new(peer_id);
         #[cfg(feature = "kad")]
-        let mut dht = kad::Behaviour::with_config(peer_id, store, config.kademlia);
-        #[cfg(feature = "kad")]
-        if force_dht_server_mode {
-            dht.set_mode(Some(kad::Mode::Server));
-        }
+        let dht = {
+            let store = MemoryStore::new(peer_id);
+            let mut dht = kad::Behaviour::with_config(peer_id, store, config.kademlia);
+            if force_dht_server_mode {
+                dht.set_mode(Some(kad::Mode::Server));
+            }
+            dht
+        };
 
         // Discovery behaviour
         let discovery = discovery::Behaviour::new(
@@ -152,26 +156,25 @@ impl Behaviour {
     }
 
     /// Adds a peer address into the DHT
+    #[cfg(feature = "kad")]
     pub fn add_peer_address(&mut self, peer_id: PeerId, address: Multiaddr) {
-        // Add address to the DHT
-        #[cfg(feature = "kad")]
         self.dht.add_address(&peer_id, address);
     }
 
     /// Removes a peer from the DHT
+    #[cfg(feature = "kad")]
     pub fn remove_peer(&mut self, peer_id: PeerId) {
-        #[cfg(feature = "kad")]
         self.dht.remove_peer(&peer_id);
     }
 
     /// Removes a peer address from the DHT
+    #[cfg(feature = "kad")]
     pub fn remove_peer_address(&mut self, peer_id: PeerId, address: Multiaddr) {
-        // Remove address from the DHT
-        #[cfg(feature = "kad")]
         self.dht.remove_address(&peer_id, &address);
     }
 
     /// Returns whether an address in `Multiaddr` format is a dialable websocket address
+    #[cfg(any(feature = "autonat", feature = "kad"))]
     pub fn is_address_dialable(&self, address: &Multiaddr) -> bool {
         self.discovery.is_address_dialable(address)
     }

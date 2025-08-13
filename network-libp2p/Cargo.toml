@@ -56,7 +56,6 @@ nimiq-utils = { workspace = true, features = [
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 libp2p = { version = "0.56", default-features = false, features = [
     "gossipsub",
-    "kad",
     "macros",
     "noise",
     "ping",
@@ -69,7 +68,6 @@ libp2p = { version = "0.56", default-features = false, features = [
 [target.'cfg(target_family = "wasm")'.dependencies]
 libp2p = { version = "0.56", default-features = false, features = [
     "gossipsub",
-    "kad",
     "macros",
     "noise",
     "ping",
@@ -89,6 +87,6 @@ nimiq-test-utils = { workspace = true }
 
 [features]
 autonat = ["libp2p/autonat"]
-kad = []
+kad = ["libp2p/kad"]
 metrics = ["prometheus-client"]
 tokio-websocket = ["libp2p/dns", "libp2p/tcp", "libp2p/tokio", "libp2p/websocket"]
