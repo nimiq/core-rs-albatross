@@ -17,7 +17,7 @@ workspace = true
 [dependencies]
 bitflags = { version = "2.12", features = ["serde"] }
 futures = { workspace = true }
-multiaddr = "0.18"
+multiaddr = "0.19"
 serde = "1.0"
 thiserror = "2.0"
 tokio-stream = { version = "0.1", features = ["default", "sync"] }
