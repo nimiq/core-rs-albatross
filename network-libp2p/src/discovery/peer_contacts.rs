@@ -90,6 +90,7 @@ impl PeerContact {
         timestamp: u64,
     ) -> Result<Self, PeerContactError> {
         let mut addresses = advertised_addresses.into_iter().collect::<Vec<Multiaddr>>();
+        Self::retain_decodable_addresses(&mut addresses);
         if addresses.len() > Self::MAX_ADDRESSES {
             return Err(PeerContactError::AdvertisedAddressesExceeded);
         }
@@ -156,6 +157,7 @@ impl PeerContact {
             }
             fits
         });
+        Self::retain_decodable_addresses(&mut addresses);
         if addresses.len() + self.addresses.len() > Self::MAX_ADDRESSES {
             log::warn!(
                 maximum = Self::MAX_ADDRESSES,
@@ -176,6 +178,25 @@ impl PeerContact {
         let to_remove_addresses: HashSet<Multiaddr> = HashSet::from_iter(addresses);
         self.addresses
             .retain(|addr| !to_remove_addresses.contains(addr));
+    }
+
+    /// Removes the addresses that not every node on the network can decode, since advertising them
+    /// would make older nodes drop our contact and the connection.
+    fn retain_decodable_addresses(addresses: &mut Vec<Multiaddr>) {
+        addresses.retain(|address| {
+            let decodable = utils::is_address_decodable_by_all_peers(address);
+            if !decodable {
+                log::warn!(%address, "Not advertising an address that older peers cannot decode");
+            }
+            decodable
+        });
+    }
+
+    /// Returns whether every node on the network can decode all addresses of this contact.
+    fn has_decodable_addresses(&self) -> bool {
+        self.addresses
+            .iter()
+            .all(utils::is_address_decodable_by_all_peers)
     }
 
     /// Verifies whether the lengths of the advertised addresses are within
@@ -528,15 +549,23 @@ impl PeerContactBook {
         }
     }
 
-    /// Returns whether the contact is within the size limits, such that we can relay it to other peers.
+    /// Returns whether we can relay the contact to other peers: it must be within the size limits,
+    /// and older nodes must be able to decode all of its addresses, since they would otherwise drop
+    /// the connection to us.
     fn is_relayable(contact: &SignedPeerContact) -> bool {
-        match contact.check_size_limits() {
-            Ok(()) => true,
-            Err(error) => {
-                log::debug!(peer_id = %contact.peer_id(), %error, "Ignoring oversized peer contact");
-                false
-            }
+        if let Err(error) = contact.check_size_limits() {
+            log::debug!(peer_id = %contact.peer_id(), %error, "Ignoring oversized peer contact");
+            return false;
         }
+        if !contact.inner.has_decodable_addresses() {
+            log::debug!(
+                peer_id = %contact.peer_id(),
+                addresses = ?contact.inner.addresses,
+                "Ignoring peer contact with addresses that older peers cannot decode",
+            );
+            return false;
+        }
+        true
     }
 
     /// Inserts a set of contacts or updates existing ones
