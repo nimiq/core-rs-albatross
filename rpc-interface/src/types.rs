@@ -132,6 +132,17 @@ pub enum HashAlgorithm {
     Keccak256 = 5,
 }
 
+impl From<HashAlgorithm> for HashType {
+    fn from(algorithm: HashAlgorithm) -> Self {
+        match algorithm {
+            HashAlgorithm::Blake2b => HashType::Blake2b,
+            HashAlgorithm::Sha256 => HashType::Sha256,
+            HashAlgorithm::Sha512 => HashType::Sha512,
+            HashAlgorithm::Keccak256 => HashType::Keccak256,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Block {
@@ -1420,6 +1431,22 @@ impl MempoolInfo {
 
         info
     }
+}
+
+/// An inclusion proof for one historic transaction in the history tree, against the
+/// `history_root` of a macro block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryProofData {
+    /// The number of nodes in the history tree at the macro block.
+    pub mmr_size: u64,
+    /// The position of the transaction among the leaves of its epoch's history tree, from 0.
+    pub leaf_index: u64,
+    /// The proof nodes, in the order the verifier consumes them.
+    pub nodes: Vec<Blake2bHash>,
+    /// The serialized historic transaction, hex encoded. Its leaf hash is
+    /// `blake2b256(u64be(1) ++ historicTransaction)`.
+    pub historic_transaction: String,
 }
 
 /// Represents a Merkle path proof for RPC responses.

@@ -4772,6 +4772,7 @@ dependencies = [
  "nimiq-jsonrpc-server",
  "nimiq-keys",
  "nimiq-mempool",
+ "nimiq-mmr",
  "nimiq-network-interface",
  "nimiq-network-libp2p",
  "nimiq-primitives",
