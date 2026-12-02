@@ -13,3 +13,8 @@ pub const VERSION: u16 = 3;
 /// Keccak-256 as the hash algorithm of HTLCs. HTLC creations and transfers
 /// using `AnyHash::Keccak256` are invalid in blocks before this version.
 pub const HTLC_KECCAK256: u16 = VERSION;
+
+/// Bridge and oracle contracts for cross-chain asset transfers. Transactions
+/// involving `AccountType::Bridge` or `AccountType::Oracle` are invalid in
+/// blocks before this version.
+pub const BRIDGE_ORACLE_CONTRACTS: u16 = VERSION;

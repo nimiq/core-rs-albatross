@@ -21,7 +21,7 @@ use nimiq_primitives::{
 };
 use nimiq_serde::Serialize as NimiqSerialize;
 use nimiq_transaction::{
-    account::htlc_contract::AnyHash,
+    account::htlc_contract::{AnyHash, HashType},
     historic_transaction::{
         HistoricTransaction, HistoricTransactionData, JailEvent, PenalizeEvent, RewardEvent,
     },
@@ -130,6 +130,17 @@ pub enum HashAlgorithm {
     Sha256 = 3,
     Sha512 = 4,
     Keccak256 = 5,
+}
+
+impl From<HashAlgorithm> for HashType {
+    fn from(algorithm: HashAlgorithm) -> Self {
+        match algorithm {
+            HashAlgorithm::Blake2b => HashType::Blake2b,
+            HashAlgorithm::Sha256 => HashType::Sha256,
+            HashAlgorithm::Sha512 => HashType::Sha512,
+            HashAlgorithm::Keccak256 => HashType::Keccak256,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -866,6 +877,30 @@ pub enum AccountAdditionalFields {
     /// Additional account information for the staking contract.
     #[serde(rename_all = "camelCase")]
     Staking {},
+    /// Additional account information for oracle contracts.
+    #[serde(rename_all = "camelCase")]
+    Oracle {
+        /// User friendly address (NQ-address) of the owner of the oracle contract.
+        owner: Address,
+        /// The number of hashes that can be stored in this contract.
+        hash_count: u16,
+        /// The hash algorithm of every hash the contract stores.
+        hash_algorithm: HashType,
+        /// The hashes currently stored in the contract.
+        hashes: Vec<AnyHash>,
+    },
+    /// Additional account information for bridge contracts.
+    #[serde(rename_all = "camelCase")]
+    Bridge {
+        /// User friendly address (NQ-address) of the owner of the bridge contract.
+        owner: Address,
+        /// The oracle contract address for state verification.
+        oracle_address: Address,
+        /// Source chain ID this bridge instance supports.
+        source_chain_id: u32,
+        /// Total number of cross-chain transactions processed.
+        transaction_count: u64,
+    },
 }
 
 impl Account {
@@ -904,6 +939,26 @@ impl Account {
                 address,
                 balance: staking.balance,
                 account_additional_fields: AccountAdditionalFields::Staking {},
+            },
+            nimiq_account::Account::Oracle(oracle) => Account {
+                address,
+                balance: oracle.balance,
+                account_additional_fields: AccountAdditionalFields::Oracle {
+                    owner: oracle.owner,
+                    hash_count: oracle.hash_count,
+                    hash_algorithm: oracle.hash_algorithm,
+                    hashes: oracle.hashes,
+                },
+            },
+            nimiq_account::Account::Bridge(bridge) => Account {
+                address,
+                balance: bridge.balance,
+                account_additional_fields: AccountAdditionalFields::Bridge {
+                    owner: bridge.owner,
+                    oracle_address: bridge.oracle_address,
+                    source_chain_id: bridge.source_chain_id,
+                    transaction_count: bridge.transaction_count,
+                },
             },
         }
     }
@@ -1112,6 +1167,12 @@ pub enum LogType {
     JailValidator,
     RevertContract,
     FailedTransaction,
+    OracleCreate,
+    OracleUpdate,
+    OracleChangeOwner,
+    BridgeCreate,
+    BridgeIncoming,
+    BridgeOutgoing,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1167,6 +1228,12 @@ impl LogType {
             Log::FailedTransaction { .. } => Self::FailedTransaction,
             Log::ValidatorFeeDeduction { .. } => Self::ValidatorFeeDeduction,
             Log::StakerFeeDeduction { .. } => Self::StakerFeeDeduction,
+            Log::OracleCreate { .. } => Self::OracleCreate,
+            Log::OracleUpdate { .. } => Self::OracleUpdate,
+            Log::OracleChangeOwner { .. } => Self::OracleChangeOwner,
+            Log::BridgeCreate { .. } => Self::BridgeCreate,
+            Log::BridgeIncoming { .. } => Self::BridgeIncoming,
+            Log::BridgeOutgoing { .. } => Self::BridgeOutgoing,
         }
     }
 }
@@ -1364,6 +1431,22 @@ impl MempoolInfo {
 
         info
     }
+}
+
+/// An inclusion proof for one historic transaction in the history tree, against the
+/// `history_root` of a macro block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryProofData {
+    /// The number of nodes in the history tree at the macro block.
+    pub mmr_size: u64,
+    /// The position of the transaction among the leaves of its epoch's history tree, from 0.
+    pub leaf_index: u64,
+    /// The proof nodes, in the order the verifier consumes them.
+    pub nodes: Vec<Blake2bHash>,
+    /// The serialized historic transaction, hex encoded. Its leaf hash is
+    /// `blake2b256(u64be(1) ++ historicTransaction)`.
+    pub historic_transaction: String,
 }
 
 /// Represents a Merkle path proof for RPC responses.
