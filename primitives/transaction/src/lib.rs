@@ -23,7 +23,11 @@ pub use signature_proof::*;
 use thiserror::Error;
 
 use crate::account::{
+    bridge_contract::OutgoingBridgeTransactionData,
     htlc_contract::{CreationTransactionData as HtlcCreationData, OutgoingHTLCTransactionProof},
+    oracle_contract::{
+        CreationTransactionData as OracleCreationData, IncomingOracleTransactionData,
+    },
     staking_contract::IncomingStakingTransactionData,
     vesting_contract::CreationTransactionData as VestingCreationData,
     AccountTransactionVerification,
@@ -39,7 +43,18 @@ pub mod inherent;
 pub mod reward;
 pub mod signature_proof;
 
+// Re-export bridge contract types for external use
+// Re-export bridge_contract module for backward compatibility with tests
+pub use account::bridge_contract;
+
 pub use self::{
+    account::{
+        bridge_contract::{
+            AddressFormat, AnyMerkleProof, BridgeError, ChainConfig, Endianness,
+            IncomingTransaction, MerkleProofValidator, OutgoingTransaction, RecipientData,
+        },
+        htlc_contract::{AnyHash, HashType},
+    },
     control_transaction::ControlTransaction,
     equivocation_locator::{
         DoubleProposalLocator, DoubleVoteLocator, EquivocationLocator, ForkLocator,
@@ -432,17 +447,18 @@ impl Transaction {
     }
 
     /// Returns whether this transaction relies on a small-order Ed25519 key, either as a signer
-    /// (its own proof, every HTLC proof, the proof embedded in staking data) or as a new validator
-    /// signing key. See [`SignatureProof::has_small_order_public_key`].
+    /// (its own proof, every HTLC proof, the proof embedded in staking, oracle or bridge data) or as
+    /// a new validator signing key. See [`SignatureProof::has_small_order_public_key`].
     ///
     /// Only Albatross proof formats are handled. Parts that fail to deserialize count as `false`,
     /// since transaction verification rejects them anyway.
     pub fn uses_small_order_key(&self) -> bool {
         let sender_proof = match self.sender_type {
-            AccountType::Basic | AccountType::Vesting | AccountType::Staking => {
-                SignatureProof::deserialize_all(&self.proof)
-                    .is_ok_and(|proof| proof.has_small_order_public_key())
-            }
+            AccountType::Basic
+            | AccountType::Vesting
+            | AccountType::Staking
+            | AccountType::Oracle => SignatureProof::deserialize_all(&self.proof)
+                .is_ok_and(|proof| proof.has_small_order_public_key()),
             AccountType::HTLC => {
                 OutgoingHTLCTransactionProof::parse(self).is_ok_and(|proof| match proof {
                     OutgoingHTLCTransactionProof::RegularTransfer {
@@ -460,6 +476,8 @@ impl Transaction {
                     }
                 })
             }
+            AccountType::Bridge => OutgoingBridgeTransactionData::parse(self)
+                .is_ok_and(|data| data.proof.has_small_order_public_key()),
         };
 
         sender_proof
@@ -476,6 +494,13 @@ impl Transaction {
                             } if signing_key.is_small_order()
                         )
                 }))
+            || (self.recipient_type == AccountType::Oracle
+                && IncomingOracleTransactionData::parse(self).is_ok_and(|data| match data {
+                    IncomingOracleTransactionData::Update { proof, .. }
+                    | IncomingOracleTransactionData::ChangeOwner { proof, .. } => {
+                        proof.has_small_order_public_key()
+                    }
+                }))
     }
 
     pub fn related_addresses(&self) -> BTreeSet<Address> {
@@ -491,7 +516,7 @@ impl Transaction {
         }
 
         match self.sender_type {
-            AccountType::Basic | AccountType::Vesting => {}
+            AccountType::Basic | AccountType::Vesting | AccountType::Bridge => {}
             AccountType::HTLC => {
                 if let Ok(proof) = OutgoingHTLCTransactionProof::deserialize_all(&self.proof) {
                     match proof {
@@ -522,6 +547,10 @@ impl Transaction {
                 // Transactions from the staking contract are signed with a regular signature proof
                 // by the validator or staker. Signers of regular transaction proofs have already
                 // been added to the set above.
+            }
+            AccountType::Oracle => {
+                // Transactions from the oracle contract are signed with a regular signature proof
+                // by the owner. Signers of regular transaction proofs have already been added to the set above.
             }
         }
 
@@ -639,6 +668,28 @@ impl Transaction {
                         }
                     }
                 }
+            }
+            AccountType::Oracle => {
+                if let Ok(contract_data) = OracleCreationData::parse(self) {
+                    // Add the owner of the new oracle contract
+                    addresses.insert(contract_data.owner);
+                } else if let Ok(transaction_data) = IncomingOracleTransactionData::parse(self) {
+                    match transaction_data {
+                        IncomingOracleTransactionData::Update { proof, .. } => {
+                            // Add the owner (signer of the proof)
+                            addresses.insert(proof.compute_signer());
+                        }
+                        IncomingOracleTransactionData::ChangeOwner { new_owner, proof } => {
+                            // Add the new owner and the current owner (signer of the proof)
+                            addresses.insert(new_owner);
+                            addresses.insert(proof.compute_signer());
+                        }
+                    }
+                }
+            }
+            AccountType::Bridge => {
+                // Bridge contracts use basic account handling for now
+                // Future: Parse BridgeCreationData and add relevant addresses
             }
         }
 

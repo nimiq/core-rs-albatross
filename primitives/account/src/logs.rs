@@ -64,6 +64,27 @@ pub enum Log {
     },
 
     #[serde(rename_all = "camelCase")]
+    OracleCreate {
+        contract_address: Address,
+        owner: Address,
+        hash_count: u16,
+        deposit: Coin,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    OracleUpdate {
+        contract_address: Address,
+        hashes: Vec<AnyHash>,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    OracleChangeOwner {
+        contract_address: Address,
+        old_owner: Address,
+        new_owner: Address,
+    },
+
+    #[serde(rename_all = "camelCase")]
     CreateValidator {
         validator_address: Address,
         reward_address: Address,
@@ -186,6 +207,29 @@ pub enum Log {
     },
 
     #[serde(rename_all = "camelCase")]
+    BridgeCreate {
+        contract_address: Address,
+        owner: Address,
+        oracle_address: Address,
+        source_chain_id: u32,
+        deposit: Coin,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    BridgeIncoming {
+        contract_address: Address,
+        sender: Address,
+        value: Coin,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    BridgeOutgoing {
+        contract_address: Address,
+        recipient: Address,
+        value: Coin,
+    },
+
+    #[serde(rename_all = "camelCase")]
     RevertContract { contract_address: Address },
 
     #[serde(rename_all = "camelCase")]
@@ -239,6 +283,19 @@ impl Log {
                 owner,
                 ..
             } => contract_address == address || owner == address,
+            Log::OracleCreate {
+                contract_address,
+                owner,
+                ..
+            } => contract_address == address || owner == address,
+            Log::OracleUpdate {
+                contract_address, ..
+            } => contract_address == address,
+            Log::OracleChangeOwner {
+                contract_address,
+                old_owner,
+                new_owner,
+            } => contract_address == address || old_owner == address || new_owner == address,
             Log::CreateValidator {
                 validator_address,
                 reward_address,
@@ -337,6 +394,21 @@ impl Log {
             | Log::JailValidator {
                 validator_address, ..
             } => validator_address == address,
+            Log::BridgeCreate {
+                contract_address,
+                owner,
+                ..
+            } => contract_address == address || owner == address,
+            Log::BridgeIncoming {
+                contract_address,
+                sender,
+                ..
+            } => contract_address == address || sender == address,
+            Log::BridgeOutgoing {
+                contract_address,
+                recipient,
+                ..
+            } => contract_address == address || recipient == address,
             Log::RevertContract { contract_address } => contract_address == address,
             Log::FailedTransaction { from, to, .. } => from == address || to == address,
             Log::ValidatorFeeDeduction {

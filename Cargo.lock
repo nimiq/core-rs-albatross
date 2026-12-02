@@ -4980,6 +4980,7 @@ dependencies = [
  "nimiq-test-log",
  "nimiq-test-utils",
  "nimiq-utils",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
