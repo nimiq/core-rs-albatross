@@ -13,16 +13,39 @@ pub mod incremental;
 pub mod partial;
 
 pub fn compute_root_from_content<D: Hasher, T: SerializeContent>(values: &[T]) -> D::Output {
+    compute_root_from_content_internal::<D, T>(values, false)
+}
+
+pub fn compute_root_from_content_sorted<D: Hasher, T: SerializeContent>(values: &[T]) -> D::Output {
+    compute_root_from_content_internal::<D, T>(values, true)
+}
+
+fn compute_root_from_content_internal<D: Hasher, T: SerializeContent>(
+    values: &[T],
+    sorted: bool,
+) -> D::Output {
     let mut v: Vec<D::Output> = Vec::with_capacity(values.len());
     for h in values {
         let mut hasher = D::default();
         h.serialize_content::<_, D::Output>(&mut hasher).unwrap();
         v.push(hasher.finish());
     }
-    compute_root_from_hashes::<D::Output>(&v).into_owned()
+    if sorted {
+        compute_root_from_hashes_sorted::<D::Output>(&v).into_owned()
+    } else {
+        compute_root_from_hashes::<D::Output>(&v).into_owned()
+    }
 }
 
 pub fn compute_root_from_hashes<T: HashOutput>(values: &[T]) -> Cow<'_, T> {
+    compute_root_from_hashes_internal::<T>(values, false)
+}
+
+pub fn compute_root_from_hashes_sorted<T: HashOutput>(values: &[T]) -> Cow<'_, T> {
+    compute_root_from_hashes_internal::<T>(values, true)
+}
+
+fn compute_root_from_hashes_internal<T: HashOutput>(values: &[T], sorted: bool) -> Cow<'_, T> {
     let mut hasher = T::Builder::default();
     match values.len() {
         0 => {
@@ -33,10 +56,22 @@ pub fn compute_root_from_hashes<T: HashOutput>(values: &[T]) -> Cow<'_, T> {
         }
         len => {
             let mid = len.div_ceil(2);
-            let left_hash = compute_root_from_hashes::<T>(&values[..mid]);
-            let right_hash = compute_root_from_hashes::<T>(&values[mid..]);
-            hasher.hash(&*left_hash);
-            hasher.hash(&*right_hash);
+            let left_hash = compute_root_from_hashes_internal::<T>(&values[..mid], sorted);
+            let right_hash = compute_root_from_hashes_internal::<T>(&values[mid..], sorted);
+
+            if sorted {
+                // Sort hashes lexicographically for OpenZeppelin compatibility
+                if left_hash.as_bytes() <= right_hash.as_bytes() {
+                    hasher.hash(&*left_hash);
+                    hasher.hash(&*right_hash);
+                } else {
+                    hasher.hash(&*right_hash);
+                    hasher.hash(&*left_hash);
+                }
+            } else {
+                hasher.hash(&*left_hash);
+                hasher.hash(&*right_hash);
+            }
         }
     };
     Cow::Owned(hasher.finish())
@@ -56,57 +91,107 @@ impl<H: HashOutput> MerklePath<H> {
         values: &[T],
         leaf_value: &T,
     ) -> MerklePath<H> {
-        let leaf_hash = D::default().chain(leaf_value).finish();
-        let mut path: Vec<MerklePathNode<D::Output>> = Vec::new();
-        MerklePath::<H>::compute::<D, T>(values, &leaf_hash, &mut path);
-        MerklePath { nodes: path }
+        Self::new_internal::<D, T>(values, leaf_value, false)
     }
 
-    fn compute<D: Hasher<Output = H>, T: SerializeContent>(
+    pub fn new_sorted<D: Hasher<Output = H>, T: SerializeContent>(
+        values: &[T],
+        leaf_value: &T,
+    ) -> MerklePath<H> {
+        Self::new_internal::<D, T>(values, leaf_value, true)
+    }
+
+    fn new_internal<D: Hasher<Output = H>, T: SerializeContent>(
+        values: &[T],
+        leaf_value: &T,
+        sorted: bool,
+    ) -> MerklePath<H> {
+        let leaf_hash = D::default().chain(leaf_value).finish();
+        let (_, _, nodes) = MerklePath::<H>::compute_internal::<D, T>(values, &leaf_hash, sorted);
+        MerklePath { nodes }
+    }
+
+    /// Recursively compute the Merkle root and, if `leaf_hash` is present in
+    /// `values`, the path to the (leftmost) occurrence.
+    ///
+    /// Each recursion returns its own tentative path; the caller keeps the
+    /// side that actually contained the leaf and discards the other. This
+    /// prevents duplicate leaves (same `leaf_hash` appearing in both subtrees)
+    /// from producing spurious path nodes by both recursions pushing to a
+    /// shared buffer.
+    fn compute_internal<D: Hasher<Output = H>, T: SerializeContent>(
         values: &[T],
         leaf_hash: &D::Output,
-        path: &mut Vec<MerklePathNode<H>>,
-    ) -> (bool, H) {
+        sorted: bool,
+    ) -> (bool, H, Vec<MerklePathNode<H>>) {
         let mut hasher = D::default();
-        let mut contains_leaf = false;
         match values.len() {
             0 => {
                 hasher.write_all(&[]).unwrap();
+                (false, hasher.finish(), Vec::new())
             }
             1 => {
                 hasher.hash(&values[0]);
                 let hash = hasher.finish();
-                return (hash.eq(leaf_hash), hash);
+                (hash.eq(leaf_hash), hash, Vec::new())
             }
             len => {
                 let mid = len.div_ceil(2);
-                let (contains_left, left_hash) =
-                    MerklePath::<H>::compute::<D, T>(&values[..mid], leaf_hash, path);
-                let (contains_right, right_hash) =
-                    MerklePath::<H>::compute::<D, T>(&values[mid..], leaf_hash, path);
-                hasher.hash(&left_hash);
-                hasher.hash(&right_hash);
+                let (contains_left, left_hash, left_path) =
+                    MerklePath::<H>::compute_internal::<D, T>(&values[..mid], leaf_hash, sorted);
+                let (contains_right, right_hash, right_path) =
+                    MerklePath::<H>::compute_internal::<D, T>(&values[mid..], leaf_hash, sorted);
 
-                if contains_left {
-                    path.push(MerklePathNode {
+                if sorted {
+                    if left_hash.as_bytes() <= right_hash.as_bytes() {
+                        hasher.hash(&left_hash);
+                        hasher.hash(&right_hash);
+                    } else {
+                        hasher.hash(&right_hash);
+                        hasher.hash(&left_hash);
+                    }
+                } else {
+                    hasher.hash(&left_hash);
+                    hasher.hash(&right_hash);
+                }
+
+                let (contains_leaf, path) = if contains_left {
+                    let mut p = left_path;
+                    p.push(MerklePathNode {
                         hash: right_hash,
                         left: false,
                     });
-                    contains_leaf = true;
+                    (true, p)
                 } else if contains_right {
-                    path.push(MerklePathNode {
+                    let mut p = right_path;
+                    p.push(MerklePathNode {
                         hash: left_hash,
                         left: true,
                     });
-                    contains_leaf = true;
-                }
+                    (true, p)
+                } else {
+                    (false, Vec::new())
+                };
+
+                (contains_leaf, hasher.finish(), path)
             }
-        };
-        (contains_leaf, hasher.finish())
+        }
     }
 
     pub fn compute_root<T: SerializeContent>(&self, leaf_value: &T) -> H {
-        let mut root = H::Builder::default().chain(leaf_value).finish();
+        self.compute_root_internal::<T>(leaf_value, false)
+    }
+
+    pub fn compute_root_sorted<T: SerializeContent>(&self, leaf_value: &T) -> H {
+        self.compute_root_internal::<T>(leaf_value, true)
+    }
+
+    /// Compute the root from a leaf that is already hashed. Unlike
+    /// `compute_root`, this does not hash the leaf again — useful when callers
+    /// only have the leaf hash (not the original `T`), e.g. the bridge
+    /// contract's burn-proof verifier.
+    pub fn compute_root_from_hash(&self, leaf_hash: H) -> H {
+        let mut root = leaf_hash;
         for node in self.nodes.iter() {
             let mut h = H::Builder::default();
             if node.left {
@@ -115,6 +200,34 @@ impl<H: HashOutput> MerklePath<H> {
             h.hash(&root);
             if !node.left {
                 h.hash(&node.hash);
+            }
+            root = h.finish();
+        }
+        root
+    }
+
+    fn compute_root_internal<T: SerializeContent>(&self, leaf_value: &T, sorted: bool) -> H {
+        let mut root = H::Builder::default().chain(leaf_value).finish();
+        for node in self.nodes.iter() {
+            let mut h = H::Builder::default();
+            if sorted {
+                // For sorted mode, always sort the hashes lexicographically
+                if root.as_bytes() <= node.hash.as_bytes() {
+                    h.hash(&root);
+                    h.hash(&node.hash);
+                } else {
+                    h.hash(&node.hash);
+                    h.hash(&root);
+                }
+            } else {
+                // For unsorted mode, use the left flag
+                if node.left {
+                    h.hash(&node.hash);
+                }
+                h.hash(&root);
+                if !node.left {
+                    h.hash(&node.hash);
+                }
             }
             root = h.finish();
         }
@@ -133,6 +246,39 @@ impl<H: HashOutput> MerklePath<H> {
 
     pub fn hashes(&self) -> Vec<H> {
         self.nodes.iter().map(|node| node.hash.clone()).collect()
+    }
+
+    /// Create a MerklePath from sibling hashes and path bits.
+    ///
+    /// This is useful for constructing proofs from external sources (e.g., Polygon/Ethereum)
+    /// that provide traditional Merkle proofs as sibling hashes with left/right indicators.
+    ///
+    /// # Arguments
+    /// * `sibling_hashes` - List of sibling node hashes from leaf to root
+    /// * `path_bits` - List of booleans indicating position (false = left, true = right)
+    ///
+    /// # Example
+    /// ```ignore
+    /// let siblings = vec![hash1, hash2, hash3];
+    /// let path = vec![false, false, true]; // left, left, right
+    /// let merkle_path = MerklePath::from_sibling_hashes(siblings, path);
+    /// ```
+    pub fn from_sibling_hashes(sibling_hashes: Vec<H>, path_bits: Vec<bool>) -> Self {
+        if sibling_hashes.len() != path_bits.len() {
+            panic!(
+                "Sibling hashes ({}) and path bits ({}) must have the same length",
+                sibling_hashes.len(),
+                path_bits.len()
+            );
+        }
+
+        let nodes = sibling_hashes
+            .into_iter()
+            .zip(path_bits.into_iter())
+            .map(|(hash, left)| MerklePathNode { hash, left })
+            .collect();
+
+        MerklePath { nodes }
     }
 
     /// Compress "left" field of every node in the MerklePath to a bit vector.

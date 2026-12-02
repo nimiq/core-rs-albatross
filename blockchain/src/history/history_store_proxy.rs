@@ -1,13 +1,14 @@
 use nimiq_block::{Block, MicroBlock};
 use nimiq_database::mdbx::{MdbxDatabase, MdbxReadTransaction, MdbxWriteTransaction};
 use nimiq_genesis::NetworkId;
-use nimiq_hash::Blake2bHash;
+use nimiq_hash::{Blake2bHash, Keccak256Hash};
 use nimiq_mmr::{error::Error as MMRError, mmr::proof::SizeProof};
 use nimiq_transaction::{
     historic_transaction::{HistoricTransaction, RawTransactionHash},
     inherent::Inherent,
     EquivocationLocator,
 };
+use nimiq_utils::merkle::MerklePath;
 
 use super::{HistoryStore, HistoryStoreIndex, HistoryStoreMerger};
 use crate::{
@@ -31,15 +32,18 @@ impl MergedHistoryStoreProxy {
         pre_genesis_env: Option<MdbxDatabase>,
         with_index: bool,
         network_id: NetworkId,
+        keccak256_proofs: bool,
     ) -> Self {
         if with_index {
-            let main = HistoryStoreIndex::new(env, network_id);
-            let pre_genesis = pre_genesis_env.map(|env| HistoryStoreIndex::new(env, network_id));
+            let main = HistoryStoreIndex::new(env, network_id, keccak256_proofs);
+            let pre_genesis = pre_genesis_env
+                .map(|env| HistoryStoreIndex::new(env, network_id, keccak256_proofs));
 
             HistoryStoreProxy::WithIndex(HistoryStoreMerger::new(pre_genesis, main))
         } else {
-            let main = HistoryStore::new(env, network_id);
-            let pre_genesis = pre_genesis_env.map(|env| HistoryStore::new(env, network_id));
+            let main = HistoryStore::new(env, network_id, keccak256_proofs);
+            let pre_genesis =
+                pre_genesis_env.map(|env| HistoryStore::new(env, network_id, keccak256_proofs));
 
             HistoryStoreProxy::WithoutIndex(HistoryStoreMerger::new(pre_genesis, main))
         }
@@ -47,12 +51,17 @@ impl MergedHistoryStoreProxy {
 }
 
 impl UnmergedHistoryStoreProxy {
-    pub fn new(env: MdbxDatabase, with_index: bool, network_id: NetworkId) -> Self {
+    pub fn new(
+        env: MdbxDatabase,
+        with_index: bool,
+        network_id: NetworkId,
+        keccak256_proofs: bool,
+    ) -> Self {
         if with_index {
-            let main = HistoryStoreIndex::new(env, network_id);
+            let main = HistoryStoreIndex::new(env, network_id, keccak256_proofs);
             HistoryStoreProxy::WithIndex(main)
         } else {
-            let main = HistoryStore::new(env, network_id);
+            let main = HistoryStore::new(env, network_id, keccak256_proofs);
             HistoryStoreProxy::WithoutIndex(main)
         }
     }
@@ -397,6 +406,37 @@ impl<S: HistoryInterface, I: HistoryIndexInterface> HistoryInterface for History
             HistoryStoreProxy::WithIndex(index) => index.prove_num_leaves(block_number, txn_option),
             HistoryStoreProxy::WithoutIndex(store) => {
                 store.prove_num_leaves(block_number, txn_option)
+            }
+        }
+    }
+
+    fn get_keccak256_history_root(
+        &self,
+        block_number: u32,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<Keccak256Hash> {
+        match self {
+            HistoryStoreProxy::WithIndex(index) => {
+                index.get_keccak256_history_root(block_number, txn_option)
+            }
+            HistoryStoreProxy::WithoutIndex(store) => {
+                store.get_keccak256_history_root(block_number, txn_option)
+            }
+        }
+    }
+
+    fn get_keccak256_proof(
+        &self,
+        block_number: u32,
+        transaction_index: usize,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<MerklePath<Keccak256Hash>> {
+        match self {
+            HistoryStoreProxy::WithIndex(index) => {
+                index.get_keccak256_proof(block_number, transaction_index, txn_option)
+            }
+            HistoryStoreProxy::WithoutIndex(store) => {
+                store.get_keccak256_proof(block_number, transaction_index, txn_option)
             }
         }
     }

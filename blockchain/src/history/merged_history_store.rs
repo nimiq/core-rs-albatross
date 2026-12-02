@@ -2,7 +2,7 @@ use std::cmp;
 
 use nimiq_block::{Block, MicroBlock};
 use nimiq_database::mdbx::{MdbxReadTransaction, MdbxWriteTransaction};
-use nimiq_hash::Blake2bHash;
+use nimiq_hash::{Blake2bHash, Keccak256Hash};
 use nimiq_keys::Address;
 use nimiq_mmr::{error::Error, mmr::proof::SizeProof};
 use nimiq_primitives::policy::Policy;
@@ -12,8 +12,12 @@ use nimiq_transaction::{
     inherent::Inherent,
     EquivocationLocator,
 };
+use nimiq_utils::merkle::MerklePath;
 
-use super::interface::{HistoryIndexInterface, HistoryInterface};
+use super::{
+    interface::{HistoryIndexInterface, HistoryInterface},
+    utils::EpochBasedIndex,
+};
 
 /// A wrapper around two history stores, one for the pre-genesis epoch and one for the main epoch.
 #[derive(Debug)]
@@ -317,6 +321,41 @@ impl<S: HistoryInterface> HistoryInterface for HistoryStoreMerger<S> {
             self.main.prove_num_leaves(block_number, txn_option)
         }
     }
+
+    fn get_keccak256_history_root(
+        &self,
+        block_number: u32,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<Keccak256Hash> {
+        if Policy::epoch_at(block_number) == 0 {
+            // The pre-genesis database has separate transactions.
+            // Since it is read-only, we can pass None as the transaction.
+            self.pre_genesis
+                .as_ref()?
+                .get_keccak256_history_root(block_number, None)
+        } else {
+            self.main
+                .get_keccak256_history_root(block_number, txn_option)
+        }
+    }
+
+    fn get_keccak256_proof(
+        &self,
+        block_number: u32,
+        transaction_index: usize,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<MerklePath<Keccak256Hash>> {
+        if Policy::epoch_at(block_number) == 0 {
+            // The pre-genesis database has separate transactions.
+            // Since it is read-only, we can pass None as the transaction.
+            self.pre_genesis
+                .as_ref()?
+                .get_keccak256_proof(block_number, transaction_index, None)
+        } else {
+            self.main
+                .get_keccak256_proof(block_number, transaction_index, txn_option)
+        }
+    }
 }
 
 impl<S: HistoryInterface + HistoryIndexInterface> HistoryIndexInterface for HistoryStoreMerger<S> {
@@ -331,6 +370,20 @@ impl<S: HistoryInterface + HistoryIndexInterface> HistoryIndexInterface for Hist
                 self.pre_genesis
                     .as_ref()?
                     .get_hist_tx_by_hash(raw_tx_hash, None)
+            })
+    }
+
+    fn get_leaf_index_by_tx_hash(
+        &self,
+        raw_tx_hash: &Blake2bHash,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<EpochBasedIndex> {
+        self.main
+            .get_leaf_index_by_tx_hash(raw_tx_hash, txn_option)
+            .or_else(|| {
+                self.pre_genesis
+                    .as_ref()?
+                    .get_leaf_index_by_tx_hash(raw_tx_hash, None)
             })
     }
 
@@ -683,17 +736,19 @@ mod tests {
         // Generate the reference store.
         let env_plain = MdbxDatabase::new_volatile(Default::default()).unwrap();
         let history_store_plain =
-            HistoryStoreIndex::new(env_plain.clone(), NetworkId::UnitAlbatross);
+            HistoryStoreIndex::new(env_plain.clone(), NetworkId::UnitAlbatross, false);
 
         // Generate the merged store.
         let env_main = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store_main = HistoryStoreIndex::new(env_main.clone(), NetworkId::UnitAlbatross);
+        let history_store_main =
+            HistoryStoreIndex::new(env_main.clone(), NetworkId::UnitAlbatross, false);
 
         let history_store_pre = if with_pre_genesis {
             let env_pre = MdbxDatabase::new_volatile(Default::default()).unwrap();
             Some(HistoryStoreIndex::new(
                 env_pre.clone(),
                 NetworkId::UnitAlbatross,
+                false,
             ))
         } else {
             None
