@@ -9,3 +9,7 @@ pub const VERSION: u16 = 3;
 
 // --- Changes shipping in v3 -------------------------------------------------
 // Add one `pub const MY_CHANGE: u16 = VERSION;` line per change below.
+
+/// Keccak-256 as the hash algorithm of HTLCs. HTLC creations and transfers
+/// using `AnyHash::Keccak256` are invalid in blocks before this version.
+pub const HTLC_KECCAK256: u16 = VERSION;

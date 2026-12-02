@@ -1,9 +1,12 @@
 mod common;
 
 use common::for_each_protocol_version;
-use nimiq_hash::{sha512::Sha512Hasher, Blake2bHasher, Hasher, Sha256Hasher};
+use nimiq_hash::{sha512::Sha512Hasher, Blake2bHasher, Hasher, Keccak256Hasher, Sha256Hasher};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
-use nimiq_primitives::{account::AccountType, networks::NetworkId, transaction::TransactionError};
+use nimiq_primitives::{
+    account::AccountType, networks::NetworkId, policy::upgrades::v3::HTLC_KECCAK256,
+    transaction::TransactionError,
+};
 use nimiq_serde::{Deserialize, DeserializeError, Serialize};
 use nimiq_test_log::test;
 use nimiq_transaction::{
@@ -241,6 +244,60 @@ fn it_can_verify_regular_transfer() {
             )),
         );
     });
+}
+
+/// Older nodes cannot decode Keccak-256 hashes, so HTLCs can only use them from the v3 fork on.
+#[test]
+fn it_accepts_keccak256_creations_from_v3_on() {
+    let data = CreationTransactionData {
+        sender: Address::from([0u8; 20]),
+        recipient: Address::from([0u8; 20]),
+        hash_root: AnyHash::from(Keccak256Hasher::default().digest(&[0u8; 32])),
+        hash_count: 2,
+        timeout: 1000,
+    };
+    let mut transaction = Transaction::new_contract_creation(
+        data.sender.clone(),
+        AccountType::Basic,
+        vec![],
+        AccountType::HTLC,
+        data.serialize_to_vec(),
+        100.try_into().unwrap(),
+        0.try_into().unwrap(),
+        0,
+        NetworkId::UnitAlbatross,
+    );
+    transaction.recipient = transaction.contract_creation_address();
+
+    assert_eq!(
+        AccountType::verify_incoming_transaction(&transaction, HTLC_KECCAK256 - 1),
+        Err(TransactionError::InvalidForRecipient)
+    );
+    assert_eq!(
+        AccountType::verify_incoming_transaction(&transaction, HTLC_KECCAK256),
+        Ok(())
+    );
+}
+
+#[test]
+fn it_accepts_keccak256_transfers_from_v3_on() {
+    let (mut tx, _, _, recipient_signature_proof) = prepare_outgoing_transaction();
+    tx.proof = OutgoingHTLCTransactionProof::RegularTransfer {
+        hash_depth: 1,
+        hash_root: AnyHash::from(Keccak256Hasher::default().digest(&[0u8; 32])),
+        pre_image: PreImage::PreImage32(AnyHash32::from([0u8; 32])),
+        signature_proof: recipient_signature_proof,
+    }
+    .serialize_to_vec();
+
+    assert_eq!(
+        AccountType::verify_outgoing_transaction(&tx, HTLC_KECCAK256 - 1),
+        Err(TransactionError::InvalidForSender)
+    );
+    assert_eq!(
+        AccountType::verify_outgoing_transaction(&tx, HTLC_KECCAK256),
+        Ok(())
+    );
 }
 
 #[test]
