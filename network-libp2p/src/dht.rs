@@ -7,7 +7,7 @@ use nimiq_serde::{Deserialize, DeserializeError};
 use nimiq_utils::tagged_signing::{TaggedSignable, TaggedSigned};
 use thiserror::Error;
 
-use crate::Network;
+use crate::{Network, NetworkError};
 
 /// Enum over all of the possible DHT records values
 #[derive(Clone, PartialEq)]
@@ -112,5 +112,23 @@ impl Verifier for () {
             ValidatorRecord::<PeerId>::new(peer_id, Address::default(), 0u64),
             record.clone(),
         ))
+    }
+}
+
+impl From<libp2p::kad::store::Error> for NetworkError {
+    fn from(e: libp2p::kad::store::Error) -> Self {
+        Self::DhtStore(e)
+    }
+}
+
+impl From<libp2p::kad::GetRecordError> for NetworkError {
+    fn from(e: libp2p::kad::GetRecordError) -> Self {
+        Self::DhtGetRecord(e)
+    }
+}
+
+impl From<libp2p::kad::PutRecordError> for NetworkError {
+    fn from(e: libp2p::kad::PutRecordError) -> Self {
+        Self::DhtPutRecord(e)
     }
 }

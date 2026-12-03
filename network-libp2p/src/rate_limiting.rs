@@ -67,7 +67,7 @@ pub(crate) enum RateLimitId {
     Gossipsub(TopicHash),
     /// Inbound DHT `PutRecord` requests. Rate limited per peer so a single peer
     /// cannot flood the swarm task with record verifications.
-    #[cfg(feature = "kad")]
+    #[cfg(feature = "full")]
     DhtPutRecord,
 }
 
@@ -459,7 +459,7 @@ mod tests {
         limits.exceeds_rate_limit(peer_id, id, &lax, now);
     }
 
-    #[cfg(feature = "kad")]
+    #[cfg(feature = "full")]
     #[test]
     fn dht_put_rate_limit_is_enforced_per_peer() {
         let config = RateLimitConfig::new(3, Duration::from_secs(60));

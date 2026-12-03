@@ -45,9 +45,7 @@ nimiq-utils = { workspace = true, features = [
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 libp2p = { version = "0.57", default-features = false, features = [
-    "autonat",
     "gossipsub",
-    "kad",
     "macros",
     "noise",
     "ping",
@@ -59,9 +57,7 @@ libp2p = { version = "0.57", default-features = false, features = [
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 libp2p = { version = "0.57", default-features = false, features = [
-    "autonat",
     "gossipsub",
-    "kad",
     "macros",
     "noise",
     "ping",
@@ -82,6 +78,8 @@ nimiq-test-log = { workspace = true }
 nimiq-test-utils = { workspace = true }
 
 [features]
-kad = []
+# The full network behaviour, including AutoNAT and the Kademlia DHT.
+# Without it, the light network behaviour is used.
+full = ["libp2p/autonat", "libp2p/kad"]
 metrics = ["prometheus-client"]
 tokio-websocket = ["libp2p/dns", "libp2p/tcp", "libp2p/tokio", "libp2p/websocket"]
