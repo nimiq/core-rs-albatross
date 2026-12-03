@@ -833,3 +833,101 @@ async fn test_discovery_messages_stay_within_max_message_size() {
         "Honest peer only received {num_received} contacts"
     );
 }
+
+#[test]
+fn test_insert_rejects_contacts_old_peers_cannot_decode() {
+    let own_contact = random_peer_contact(1, Services::FULL_BLOCKS);
+    let mut peer_contact_book = PeerContactBook::new(own_contact, false, true, true);
+
+    let keypair = Keypair::generate_ed25519();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    // Built by hand since `PeerContact::new` drops such addresses from our own contact.
+    let mut peer_contact = PeerContact::new(
+        Some("/dns/peer.local/tcp/443/wss".parse().unwrap()),
+        keypair.public(),
+        Services::FULL_BLOCKS,
+        now,
+    )
+    .expect("Peer contact must be creatable");
+    peer_contact.addresses.push(
+        "/dns/peer.local/tcp/443/wss/http-path/nimiq"
+            .parse()
+            .unwrap(),
+    );
+    let contact = peer_contact.sign(&keypair);
+    assert!(contact.verify());
+
+    let peer_id = contact.public_key().clone().to_peer_id();
+
+    peer_contact_book.insert(contact.clone());
+    peer_contact_book.insert_filtered(contact, Services::FULL_BLOCKS, false);
+    assert!(
+        peer_contact_book.get(&peer_id).is_none(),
+        "contacts with /http-path addresses must not be stored, since they would be relayed"
+    );
+}
+
+#[test]
+fn test_own_contact_drops_addresses_old_peers_cannot_decode() {
+    let keypair = Keypair::generate_ed25519();
+    let address: Multiaddr = "/dns/peer.local/tcp/443/wss".parse().unwrap();
+    let http_path_address: Multiaddr = "/dns/peer.local/tcp/443/wss/http-path/nimiq"
+        .parse()
+        .unwrap();
+
+    let mut peer_contact = PeerContact::new(
+        [address.clone(), http_path_address.clone()],
+        keypair.public(),
+        Services::FULL_BLOCKS,
+        0,
+    )
+    .expect("Peer contact must be creatable");
+    assert_eq!(peer_contact.addresses, vec![address.clone()]);
+
+    peer_contact.add_addresses(vec![http_path_address]);
+    assert_eq!(peer_contact.addresses, vec![address]);
+}
+
+#[test(tokio::test)]
+pub async fn test_peer_with_unsupported_own_address_joins_without_being_relayed() {
+    let mut node1 = TestNode::new();
+    let node2 = TestNode::with_config(
+        discovery_config(),
+        Some(
+            "/dns/peer.local/tcp/443/wss/http-path/nimiq"
+                .parse()
+                .unwrap(),
+        ),
+    );
+
+    let peer_contact_book1 = Arc::clone(&node1.peer_contact_book);
+    let peer2_id = node2.peer_id;
+
+    node1.dial(node2.address.clone());
+
+    // Just run node 2
+    spawn(async move {
+        node2.swarm.for_each(|_| async {}).await;
+    });
+
+    let established_peer_id = timeout(Duration::from_secs(10), async {
+        while let Some(event) = node1.swarm.next().await {
+            if let SwarmEvent::Behaviour(discovery::Event::Established { peer_id, .. }) = event {
+                return peer_id;
+            }
+        }
+        panic!("Swarm ended before peer exchange was established");
+    })
+    .await
+    .expect("Peer exchange must be established");
+
+    assert_eq!(established_peer_id, peer2_id);
+    assert!(
+        peer_contact_book1.read().get(&peer2_id).is_none(),
+        "the contact must not be stored, since it would be relayed"
+    );
+}
