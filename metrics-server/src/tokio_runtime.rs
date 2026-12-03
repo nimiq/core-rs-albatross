@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+use futures::StreamExt as _;
 use nimiq_time::interval;
 use parking_lot::RwLock;
 use prometheus_client::{metrics::gauge::Gauge, registry::Registry};
@@ -119,7 +120,7 @@ impl TokioRuntimeMetrics {
         let mut runtime_intervals = runtime_monitor.intervals();
 
         loop {
-            interval.tick().await;
+            interval.next().await;
             if let Some(interval) = runtime_intervals.next() {
                 tokio_rt_metrics.write().update_tokio_metrics(interval);
             }
@@ -187,7 +188,7 @@ impl TokioRuntimeMetrics {
         );
         self.update_metric_value(
             TOKIO_RT_METRICS_NAME[29],
-            interval.injection_queue_depth as u64,
+            interval.global_queue_depth as u64,
         );
         self.update_metric_value(
             TOKIO_RT_METRICS_NAME[30],
