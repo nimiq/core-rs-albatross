@@ -11,10 +11,6 @@ repository.workspace = true
 categories.workspace = true
 keywords.workspace = true
 
-[badges]
-travis-ci = { repository = "nimiq/core-rs", branch = "master" }
-maintenance = { status = "experimental" }
-
 [lints]
 workspace = true
 
