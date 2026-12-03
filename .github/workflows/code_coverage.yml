@@ -47,9 +47,9 @@ jobs:
           sudo apt-get autoremove -y
           sudo apt-get clean
     - name: Free Disk Space
-      uses: jlumbroso/free-disk-space@main
+      uses: jlumbroso/free-disk-space@v2
       with:
-          tool-cache: true
+          preinstalled-runtimes: true
           large-packages: false
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable

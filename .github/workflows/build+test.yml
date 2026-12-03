@@ -35,9 +35,9 @@ jobs:
 
     steps:
     - name: Free Disk Space (Ubuntu)
-      uses: jlumbroso/free-disk-space@main
+      uses: jlumbroso/free-disk-space@v2
       with:
-        tool-cache: true
+        preinstalled-runtimes: true
         large-packages: false
     - uses: actions/checkout@v7
     - name: "Check for duplicate message IDs"
@@ -75,7 +75,6 @@ jobs:
       run: cargo test --doc
 
   clippy:
-    if: github.event_name != 'push' || github.event.pusher.name != 'dependabot[bot]'
     runs-on: ubuntu-26.04
 
     steps:
@@ -84,10 +83,8 @@ jobs:
       with:
         components: clippy
     - uses: Swatinem/rust-cache@v2
-    - uses: actions-rs/clippy-check@v1
+    - uses: clechasseur/rs-clippy-check@v6.1.2
       with:
-        name: Clippy Report
-        token: ${{ secrets.GITHUB_TOKEN }}
         args: --release --all-features
 
   web-client:
@@ -95,14 +92,14 @@ jobs:
 
     steps:
     - name: Free Disk Space (Ubuntu)
-      uses: jlumbroso/free-disk-space@main
+      uses: jlumbroso/free-disk-space@v2
       with:
         # this might remove tools that are actually needed,
         # if set to "true" but frees about 6 GB
-        tool-cache: true
+        preinstalled-runtimes: true
 
-        # all of these default to true, but feel free to set to
-        # "false" if necessary for your workflow
+        # all of these default to true except swap-storage, which
+        # defaults to false; set them as needed for your workflow
         android: true
         dotnet: true
         haskell: true
@@ -122,9 +119,9 @@ jobs:
 
     steps:
     - name: Free Disk Space (Ubuntu)
-      uses: jlumbroso/free-disk-space@main
+      uses: jlumbroso/free-disk-space@v2
       with:
-        tool-cache: true
+        preinstalled-runtimes: true
         large-packages: false
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable

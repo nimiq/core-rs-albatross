@@ -52,9 +52,9 @@ jobs:
 
     steps:
     - name: Free Disk Space (Ubuntu)
-      uses: jlumbroso/free-disk-space@main
+      uses: jlumbroso/free-disk-space@v2
       with:
-        tool-cache: true
+        preinstalled-runtimes: true
         large-packages: false
     - uses: actions/checkout@v7
     - uses: actions/setup-python@v7
