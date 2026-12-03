@@ -34,7 +34,7 @@ sha2-0_10 = { package = "sha2", version = "0.10", optional = true }
 # For the `keys_scalar_reduction` differential target: `legacy_compatibility` re-enables the
 # deprecated `Scalar::from_bits` so we can prove the production `from_bytes_mod_order` path (which no
 # longer needs that feature) is byte-identical to it.
-curve25519-dalek = { version = "5.0.0", features = ["digest", "legacy_compatibility"] }
+curve25519-dalek = { version = "5.1.0", features = ["digest", "legacy_compatibility"] }
 
 [features]
 fuzz = ["afl", "dep:curve25519-dalek-4x", "dep:nimiq-vrf", "dep:sha2-0_10"]

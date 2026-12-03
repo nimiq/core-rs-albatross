@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 byteorder = "1.5"
-curve25519-dalek = { version = "5.0.0", features = ["digest"] }
+curve25519-dalek = { version = "5.1.0", features = ["digest"] }
 hex = "0.4"
 log = { workspace = true }
 num-bigint = "0.5"

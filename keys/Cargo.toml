@@ -24,9 +24,9 @@ maintenance = { status = "experimental" }
 workspace = true
 
 [dependencies]
-curve25519-dalek = { version = "5.0.0", features = ["digest"] }
+curve25519-dalek = { version = "5.1.0", features = ["digest"] }
 data-encoding = "2.11"
-ed25519-zebra = "5.0"
+ed25519-zebra = "5.0.1"
 hex = "0.4"
 itertools = "0.15"
 p256 = "0.14"
@@ -48,7 +48,7 @@ nimiq-utils = { workspace = true, features = ["key-rng", "merkle", "tagged-signi
 # `scalar_reduction_equivalence` test can prove the production `from_bytes_mod_order` path is
 # byte-identical to the historical one. Not enabled for normal/release builds, so production no
 # longer depends on the `legacy_compatibility` feature.
-curve25519-dalek = { version = "5.0.0", features = ["digest", "legacy_compatibility"] }
+curve25519-dalek = { version = "5.1.0", features = ["digest", "legacy_compatibility"] }
 nimiq-test-log = { workspace = true }
 nimiq-test-utils = { workspace = true }
 
