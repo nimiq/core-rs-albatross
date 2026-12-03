@@ -15,9 +15,7 @@ keywords.workspace = true
 workspace = true
 
 [dependencies]
-hex = "0.4"
 log = { workspace = true }
-rand = "0.10"
 serde = "1.0"
 thiserror = "2.0"
 
@@ -32,10 +30,11 @@ nimiq-primitives = { workspace = true, features = ["coin", "policy", "serde-deri
 nimiq-serde = { workspace = true }
 nimiq-transaction = { workspace = true }
 nimiq-trie = { workspace = true, optional = true }
-nimiq-utils = { workspace = true, features = ["key-rng"] }
 nimiq-vrf = { workspace = true }
 
 [dev-dependencies]
+nimiq-utils = { workspace = true, features = ["key-rng"] }
+rand = "0.10"
 hex = "0.4"
 tempfile = "3.27"
 

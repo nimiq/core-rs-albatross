@@ -21,7 +21,6 @@ instant = { version = "0.1", features = ["wasm-bindgen"] }
 log = { workspace = true }
 parking_lot = "0.13"
 pin-project = "1.1"
-rand = "0.10"
 serde = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.52", features = ["rt", "sync", "time"] }
@@ -48,6 +47,7 @@ nimiq-transaction = { workspace = true }
 nimiq-utils = { workspace = true, features = ["futures", "merkle", "spawn", "time"] }
 
 [dev-dependencies]
+rand = "0.10"
 
 nimiq-bls = { workspace = true }
 nimiq-database = { workspace = true }

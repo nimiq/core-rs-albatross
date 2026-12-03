@@ -36,7 +36,6 @@ nimiq-consensus = { workspace = true }
 nimiq-database = { workspace = true }
 nimiq-database-value = { workspace = true }
 nimiq-database-value-derive = { workspace = true }
-nimiq-genesis = { workspace = true }
 nimiq-handel = { workspace = true }
 nimiq-hash = { workspace = true }
 nimiq-keys = { workspace = true }
@@ -53,6 +52,7 @@ nimiq-validator-network = { workspace = true }
 nimiq-vrf = { workspace = true }
 
 [dev-dependencies]
+nimiq-genesis = { workspace = true }
 hex = "0.4"
 tokio = { version = "1.52", features = ["rt", "test-util", "time", "tracing"] }
 tracing-core = "0.1"

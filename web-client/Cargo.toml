@@ -42,7 +42,6 @@ web-sys = { version = "0.3.72", features = ["MessageEvent"] }
 nimiq-account = { workspace = true, default-features = false }
 nimiq-block = { workspace = true }
 nimiq-blockchain-interface = { workspace = true }
-nimiq-blockchain-proxy = { workspace = true, default-features = false }
 nimiq-bls = { workspace = true }
 nimiq-consensus = { workspace = true, default-features = false }
 nimiq-hash = { workspace = true }
