@@ -35,6 +35,8 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 #[cfg(feature = "metrics")]
 use crate::network_metrics::NetworkMetrics;
+#[cfg(feature = "kad")]
+use crate::swarm::DhtState;
 use crate::{
     dht,
     discovery::peer_contacts::PeerContactBook,
@@ -95,13 +97,14 @@ impl Network {
             ip_colocation_factor_threshold: 20.0,
             ..Default::default()
         };
-        let dht_quorum = config.dht_quorum;
         let buffer_size = config.network_buffer_size;
         // Only force the server mode if we are doing a memory transport.
         // Otherwise expect the regular flow: DHT will get in server mode once a confirmed address is obtained using Autonat.
         // In memory transport we don't have a mechanism that sets the DHT in server mode such as confirming an address
         // with Autonat. This is because Autonat v1 only works with IP addresses.
         let force_dht_server_mode = config.memory_transport;
+        #[cfg(feature = "kad")]
+        let dht_state = DhtState::new(force_dht_server_mode, config.dht_quorum);
         let swarm = new_swarm(
             config,
             Arc::clone(&contacts),
@@ -131,8 +134,8 @@ impl Network {
             Arc::clone(&contacts),
             #[cfg(feature = "kad")]
             dht_verifier,
-            force_dht_server_mode,
-            dht_quorum,
+            #[cfg(feature = "kad")]
+            dht_state,
             #[cfg(feature = "metrics")]
             metrics.clone(),
         )));

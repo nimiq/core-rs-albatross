@@ -5,23 +5,19 @@ use bytes::Bytes;
 use instant::Instant;
 use libp2p::{
     gossipsub,
-    kad::{QueryId, Record},
     request_response::{InboundRequestId, OutboundRequestId, ResponseChannel},
     swarm::NetworkInfo,
     Multiaddr, PeerId,
 };
-use nimiq_keys::KeyPair;
 use nimiq_network_interface::{
     network::{CloseReason, MsgAcceptance, PubsubId, Topic},
     peer_info::Services,
     request::{RequestError, RequestType},
-    validator_record::ValidatorRecord,
 };
-use nimiq_serde::{Deserialize, DeserializeError};
-use nimiq_utils::tagged_signing::{TaggedSignable, TaggedSigned};
-use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(feature = "kad")]
+use crate::swarm::DhtState;
 use crate::{
     autonat::NatState,
     dispatch::codecs::{IncomingRequest, OutgoingResponse},
@@ -128,100 +124,6 @@ impl<P: Clone> ValidateMessage<P> {
     }
 }
 
-/// DHT bootstrap state
-#[derive(Default, PartialEq)]
-pub(crate) enum DhtBootStrapState {
-    /// DHT bootstrap has been started
-    #[default]
-    NotStarted,
-    /// DHT bootstrap has been started
-    Started,
-    /// DHT bootstrap has been completed
-    Completed,
-}
-
-/// Enum over all of the possible DHT records values
-#[derive(Clone, PartialEq)]
-pub enum DhtRecord {
-    /// Validator record with its publisher Peer ID,
-    /// the decoded validator record and the original serialized record.
-    Validator(PeerId, ValidatorRecord<PeerId>, Record),
-}
-
-impl DhtRecord {
-    pub(crate) fn get_signed_record(self) -> Record {
-        match self {
-            Self::Validator(_, _, signed_record) => signed_record,
-        }
-    }
-
-    pub(crate) fn get_peer_id(&self) -> PeerId {
-        match self {
-            Self::Validator(peer_id, _, _) => *peer_id,
-        }
-    }
-
-    pub(crate) fn get_timestamp(&self) -> u64 {
-        match self {
-            Self::Validator(_, record, _) => record.timestamp,
-        }
-    }
-}
-
-impl PartialOrd for DhtRecord {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        self.get_timestamp().partial_cmp(&other.get_timestamp())
-    }
-}
-
-/// DHT record decoding errors
-#[derive(Debug, Error)]
-pub enum DhtRecordError {
-    /// Tag is unknown
-    #[error("Unknown record tag")]
-    UnknownTag,
-    /// Deserialization error
-    #[error("Deserialization error: {0}")]
-    DeserializeError(#[from] DeserializeError),
-}
-
-impl TryFrom<&Record> for DhtRecord {
-    type Error = DhtRecordError;
-    fn try_from(record: &Record) -> Result<Self, Self::Error> {
-        if let Some(tag) = TaggedSigned::<ValidatorRecord<PeerId>, KeyPair>::peek_tag(&record.value)
-        {
-            match tag {
-                ValidatorRecord::<PeerId>::TAG => {
-                    let validator_record =
-                        TaggedSigned::<ValidatorRecord<PeerId>, KeyPair>::deserialize_from_vec(
-                            &record.value,
-                        )?;
-                    {
-                        Ok(DhtRecord::Validator(
-                            record.publisher.unwrap(),
-                            validator_record.record,
-                            record.clone(),
-                        ))
-                    }
-                }
-                _ => Err(DhtRecordError::UnknownTag),
-            }
-        } else {
-            Err(DhtRecordError::UnknownTag)
-        }
-    }
-}
-
-/// DHT results obtained for a specific query ID
-pub(crate) struct DhtResults {
-    /// Number of records obtained
-    pub(crate) count: u8,
-    /// Best value obtained so far
-    pub(crate) best_value: DhtRecord,
-    /// Other (outdated) values obtained
-    pub(crate) outdated_values: Vec<DhtRecord>,
-}
-
 pub(crate) struct GossipsubTopicInfo {
     pub(crate) output: mpsc::Sender<(gossipsub::Message, gossipsub::MessageId, PeerId)>,
     pub(crate) validate: bool,
@@ -231,18 +133,11 @@ pub(crate) struct GossipsubTopicInfo {
 
 #[derive(Default)]
 pub(crate) struct TaskState {
-    /// Senders for DHT (kad) put operations
-    pub(crate) dht_puts: HashMap<QueryId, oneshot::Sender<Result<(), NetworkError>>>,
-    /// Senders for DHT (kad) get operations
-    pub(crate) dht_gets: HashMap<QueryId, oneshot::Sender<Result<Vec<u8>, NetworkError>>>,
-    /// Get results for DHT (kad) get operation
-    pub(crate) dht_get_results: HashMap<QueryId, DhtResults>,
+    /// The DHT related state
+    #[cfg(feature = "kad")]
+    pub(crate) dht: DhtState,
     /// Senders per Gossibsub topic
     pub(crate) gossip_topics: HashMap<gossipsub::TopicHash, GossipsubTopicInfo>,
-    /// DHT (kad) has been bootstrapped
-    pub(crate) dht_bootstrap_state: DhtBootStrapState,
-    /// DHT (kad) is in server mode
-    pub(crate) dht_server_mode: bool,
     /// The NAT status of the local peer
     pub(crate) nat_status: NatState,
     /// Senders per `OutboundRequestId` for request-response
@@ -261,8 +156,6 @@ pub(crate) struct TaskState {
             RateLimitConfig,
         ),
     >,
-    /// DHT quorum value
-    pub(crate) dht_quorum: u8,
 }
 
 #[derive(Clone, Debug)]
