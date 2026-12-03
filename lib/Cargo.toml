@@ -121,7 +121,7 @@ full-consensus = [
     "nimiq-blockchain",
     "nimiq-consensus/full",
     "nimiq-dht",
-    "nimiq-network-libp2p/kad",
+    "nimiq-network-libp2p/full",
 ]
 logging = ["nimiq-log", "serde_json", "tokio", "tracing-subscriber"]
 loki = ["logging", "tracing-loki", "nimiq-utils/spawn"]

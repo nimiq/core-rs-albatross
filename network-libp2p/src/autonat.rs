@@ -39,6 +39,7 @@ impl NatState {
     }
 
     /// Set the NAT status of address
+    #[cfg(feature = "full")]
     pub fn set_address_nat(&mut self, address: Multiaddr, nat_status: NatStatus) {
         self.address_status.insert(address.clone(), nat_status);
 

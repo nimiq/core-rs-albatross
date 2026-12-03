@@ -1,14 +1,11 @@
 use std::{num::NonZeroU8, time::Duration};
 
-use libp2p::{gossipsub, identity::Keypair, kad, Multiaddr, StreamProtocol};
+use libp2p::{gossipsub, identity::Keypair, Multiaddr};
 use nimiq_hash::Blake2bHash;
 use nimiq_network_interface::{network::MIN_SUPPORTED_MSG_SIZE, peer_info::Services};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    discovery::{self, peer_contacts::PeerContact},
-    DHT_PROTOCOL,
-};
+use crate::discovery::{self, peer_contacts::PeerContact};
 
 /// TLS settings for configuring a secure WebSocket
 pub struct TlsConfig {
@@ -25,7 +22,8 @@ pub struct Config {
     pub peer_contact: PeerContact,
     pub seeds: Vec<Multiaddr>,
     pub discovery: discovery::Config,
-    pub kademlia: kad::Config,
+    #[cfg(feature = "full")]
+    pub kademlia: libp2p::kad::Config,
     pub gossipsub: gossipsub::Config,
     pub memory_transport: bool,
     pub required_services: Services,
@@ -84,15 +82,21 @@ impl Config {
             .build()
             .expect("Invalid Gossipsub config");
 
-        let mut kademlia = kad::Config::new(StreamProtocol::new(DHT_PROTOCOL));
-        kademlia.set_kbucket_inserts(kad::BucketInserts::OnConnected);
-        kademlia.set_record_ttl(Some(Duration::from_secs(2 * 60 * 60))); // 2h
-        kademlia.set_publication_interval(Some(Duration::from_secs(10 * 60))); // 10 min
-        kademlia.set_replication_interval(Some(Duration::from_secs(60))); // 1 min
-        kademlia.set_provider_record_ttl(Some(Duration::from_secs(60 * 60))); // 1h
-        kademlia.set_provider_publication_interval(Some(Duration::from_secs(5 * 60))); // 5 min
-        kademlia.set_query_timeout(Duration::from_secs(10));
-        kademlia.set_record_filtering(kad::StoreInserts::FilterBoth);
+        #[cfg(feature = "full")]
+        let kademlia = {
+            use libp2p::{kad, StreamProtocol};
+
+            let mut kademlia = kad::Config::new(StreamProtocol::new(crate::DHT_PROTOCOL));
+            kademlia.set_kbucket_inserts(kad::BucketInserts::OnConnected);
+            kademlia.set_record_ttl(Some(Duration::from_secs(2 * 60 * 60))); // 2h
+            kademlia.set_publication_interval(Some(Duration::from_secs(10 * 60))); // 10 min
+            kademlia.set_replication_interval(Some(Duration::from_secs(60))); // 1 min
+            kademlia.set_provider_record_ttl(Some(Duration::from_secs(60 * 60))); // 1h
+            kademlia.set_provider_publication_interval(Some(Duration::from_secs(5 * 60))); // 5 min
+            kademlia.set_query_timeout(Duration::from_secs(10));
+            kademlia.set_record_filtering(kad::StoreInserts::FilterBoth);
+            kademlia
+        };
 
         Self {
             keypair,
@@ -103,6 +107,7 @@ impl Config {
                 required_services,
                 only_secure_ws_connections,
             ),
+            #[cfg(feature = "full")]
             kademlia,
             gossipsub,
             memory_transport,

@@ -35,7 +35,7 @@ use nimiq_time::Interval;
 use parking_lot::RwLock;
 use tokio::sync::{broadcast, mpsc};
 
-#[cfg(feature = "kad")]
+#[cfg(feature = "full")]
 pub(crate) use self::dht::DhtState;
 #[cfg(feature = "metrics")]
 use crate::network_metrics::NetworkMetrics;
@@ -47,8 +47,9 @@ use crate::{
     Config, NetworkError, TlsConfig,
 };
 
+#[cfg(feature = "full")]
 mod autonat;
-#[cfg(feature = "kad")]
+#[cfg(feature = "full")]
 mod dht;
 
 type NimiqSwarm = Swarm<behaviour::Behaviour>;
@@ -61,7 +62,7 @@ struct EventInfo<'a> {
     rate_limiting: &'a mut RateLimits,
     /// The time the event was taken off the swarm, read once per event.
     now: Instant,
-    #[cfg(feature = "kad")]
+    #[cfg(feature = "full")]
     dht_verifier: &'a dyn crate::dht::Verifier,
     #[cfg(feature = "metrics")]
     metrics: &'a Arc<NetworkMetrics>,
@@ -71,7 +72,6 @@ pub(crate) fn new_swarm(
     config: Config,
     contacts: Arc<RwLock<PeerContactBook>>,
     peer_score_params: gossipsub::PeerScoreParams,
-    force_dht_server_mode: bool,
 ) -> Swarm<behaviour::Behaviour> {
     let keypair = config.keypair.clone();
     let transport = new_transport(
@@ -82,8 +82,7 @@ pub(crate) fn new_swarm(
     )
     .unwrap();
 
-    let behaviour =
-        behaviour::Behaviour::new(config, contacts, peer_score_params, force_dht_server_mode);
+    let behaviour = behaviour::Behaviour::new(config, contacts, peer_score_params);
 
     // TODO add proper config
     #[cfg(not(target_family = "wasm"))]
@@ -113,12 +112,12 @@ pub(crate) async fn swarm_task(
     connected_peers: Arc<RwLock<HashMap<PeerId, PeerInfo>>>,
     mut update_scores: Interval,
     contacts: Arc<RwLock<PeerContactBook>>,
-    #[cfg(feature = "kad")] dht_verifier: impl crate::dht::Verifier,
-    #[cfg(feature = "kad")] dht_state: DhtState,
+    #[cfg(feature = "full")] dht_verifier: impl crate::dht::Verifier,
+    #[cfg(feature = "full")] dht_state: DhtState,
     #[cfg(feature = "metrics")] metrics: Arc<NetworkMetrics>,
 ) {
     let mut task_state = TaskState {
-        #[cfg(feature = "kad")]
+        #[cfg(feature = "full")]
         dht: dht_state,
         ..Default::default()
     };
@@ -156,7 +155,7 @@ pub(crate) async fn swarm_task(
                                 connected_peers: &connected_peers,
                                 rate_limiting: &mut rate_limiting,
                                 now: Instant::now(),
-                                #[cfg(feature = "kad")]
+                                #[cfg(feature = "full")]
                                 dht_verifier: &dht_verifier,
                                 #[cfg( feature = "metrics")] metrics: &metrics,
                             },
@@ -325,7 +324,7 @@ fn handle_event(event: SwarmEvent<behaviour::BehaviourEvent>, event_info: EventI
                         .behaviour_mut()
                         .add_peer_address(peer_id, listen_addr.clone());
 
-                    #[cfg(feature = "kad")]
+                    #[cfg(feature = "full")]
                     dht::bootstrap_if_needed(event_info.swarm, &mut event_info.state.dht);
                 }
             }
@@ -429,15 +428,17 @@ fn handle_event(event: SwarmEvent<behaviour::BehaviourEvent>, event_info: EventI
 
 fn handle_behaviour_event(event: behaviour::BehaviourEvent, event_info: EventInfo) {
     match event {
+        #[cfg(feature = "full")]
         behaviour::BehaviourEvent::AutonatClient(event) => {
             autonat::handle_autonat_client_event(event, event_info)
         }
+        #[cfg(feature = "full")]
         behaviour::BehaviourEvent::AutonatServer(event) => {
             autonat::handle_autonat_server_event(event, event_info)
         }
         behaviour::BehaviourEvent::ConnectionLimits(event) => match event {},
         behaviour::BehaviourEvent::Pool(event) => match event {},
-        #[cfg(feature = "kad")]
+        #[cfg(feature = "full")]
         behaviour::BehaviourEvent::Dht(event) => dht::handle_dht_event(event, event_info),
         behaviour::BehaviourEvent::Discovery(event) => handle_discovery_event(event, event_info),
         behaviour::BehaviourEvent::Gossipsub(event) => handle_gossipsub_event(event, event_info),
@@ -826,16 +827,22 @@ fn perform_action(action: NetworkAction, swarm: &mut NimiqSwarm, state: &mut Tas
             let result = swarm.dial(dial_opts).map_err(Into::into);
             output.send(result).ok();
         }
-        #[cfg(feature = "kad")]
+        #[cfg(feature = "full")]
         NetworkAction::DhtGet { key, output } => {
             dht::get_record(swarm, &mut state.dht, key, output)
         }
-        #[cfg(feature = "kad")]
+        #[cfg(feature = "full")]
         NetworkAction::DhtPut { key, value, output } => {
             dht::put_record(swarm, &mut state.dht, key, value, output)
         }
-        #[cfg(not(feature = "kad"))]
-        NetworkAction::DhtGet { .. } | NetworkAction::DhtPut { .. } => {}
+        #[cfg(not(feature = "full"))]
+        NetworkAction::DhtGet { output, .. } => {
+            output.send(Err(NetworkError::DhtDisabled)).ok();
+        }
+        #[cfg(not(feature = "full"))]
+        NetworkAction::DhtPut { output, .. } => {
+            output.send(Err(NetworkError::DhtDisabled)).ok();
+        }
         NetworkAction::Subscribe {
             topic_name,
             buffer_size,

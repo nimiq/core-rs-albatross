@@ -35,10 +35,9 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 #[cfg(feature = "metrics")]
 use crate::network_metrics::NetworkMetrics;
-#[cfg(feature = "kad")]
-use crate::swarm::DhtState;
+#[cfg(feature = "full")]
+use crate::{dht, swarm::DhtState};
 use crate::{
-    dht,
     discovery::peer_contacts::PeerContactBook,
     network_types::{GossipsubId, NetworkAction, ValidateMessage},
     rate_limiting::RateLimitConfig,
@@ -82,7 +81,7 @@ impl Network {
     ///
     pub async fn new(
         config: Config,
-        #[cfg(feature = "kad")] dht_verifier: impl dht::Verifier + 'static,
+        #[cfg(feature = "full")] dht_verifier: impl dht::Verifier + 'static,
     ) -> Self {
         let required_services = config.required_services;
         // TODO: persist to disk
@@ -98,19 +97,10 @@ impl Network {
             ..Default::default()
         };
         let buffer_size = config.network_buffer_size;
-        // Only force the server mode if we are doing a memory transport.
-        // Otherwise expect the regular flow: DHT will get in server mode once a confirmed address is obtained using Autonat.
-        // In memory transport we don't have a mechanism that sets the DHT in server mode such as confirming an address
-        // with Autonat. This is because Autonat v1 only works with IP addresses.
-        let force_dht_server_mode = config.memory_transport;
-        #[cfg(feature = "kad")]
-        let dht_state = DhtState::new(force_dht_server_mode, config.dht_quorum);
-        let swarm = new_swarm(
-            config,
-            Arc::clone(&contacts),
-            params.clone(),
-            force_dht_server_mode,
-        );
+        // The DHT is forced into server mode with the memory transport, see the full behaviour.
+        #[cfg(feature = "full")]
+        let dht_state = DhtState::new(config.memory_transport, config.dht_quorum);
+        let swarm = new_swarm(config, Arc::clone(&contacts), params.clone());
 
         let local_peer_id = *Swarm::local_peer_id(&swarm);
         let connected_peers = Arc::new(RwLock::new(HashMap::new()));
@@ -132,9 +122,9 @@ impl Network {
             Arc::clone(&connected_peers),
             update_scores,
             Arc::clone(&contacts),
-            #[cfg(feature = "kad")]
+            #[cfg(feature = "full")]
             dht_verifier,
-            #[cfg(feature = "kad")]
+            #[cfg(feature = "full")]
             dht_state,
             #[cfg(feature = "metrics")]
             metrics.clone(),

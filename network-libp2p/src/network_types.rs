@@ -16,7 +16,7 @@ use nimiq_network_interface::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(feature = "kad")]
+#[cfg(feature = "full")]
 use crate::swarm::DhtState;
 use crate::{
     autonat::NatState,
@@ -35,10 +35,14 @@ pub(crate) enum NetworkAction {
         address: Multiaddr,
         output: oneshot::Sender<Result<(), NetworkError>>,
     },
+    // Without the `full` feature there is no DHT, so the key isn't used.
+    #[cfg_attr(not(feature = "full"), allow(dead_code))]
     DhtGet {
         key: Vec<u8>,
         output: oneshot::Sender<Result<Vec<u8>, NetworkError>>,
     },
+    // Without the `full` feature there is no DHT, so the key and value aren't used.
+    #[cfg_attr(not(feature = "full"), allow(dead_code))]
     DhtPut {
         key: Vec<u8>,
         value: Vec<u8>,
@@ -134,7 +138,7 @@ pub(crate) struct GossipsubTopicInfo {
 #[derive(Default)]
 pub(crate) struct TaskState {
     /// The DHT related state
-    #[cfg(feature = "kad")]
+    #[cfg(feature = "full")]
     pub(crate) dht: DhtState,
     /// Senders per Gossibsub topic
     pub(crate) gossip_topics: HashMap<gossipsub::TopicHash, GossipsubTopicInfo>,

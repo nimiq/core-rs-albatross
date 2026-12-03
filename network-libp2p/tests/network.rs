@@ -557,7 +557,7 @@ impl TaggedSignable for TestRecord {
 }
 
 #[test(tokio::test)]
-#[cfg(feature = "kad")]
+#[cfg(feature = "full")]
 async fn dht_put_and_get() {
     // We have a quorum of 3 for getting DHT records, so we need at least 3 peers
     let (networks, keys) = create_network_with_n_peers(3).await;
@@ -596,7 +596,7 @@ async fn dht_put_and_get() {
 /// address to the newest signed record, and a stale record that shows up
 /// afterwards must not win the address back.
 #[test(tokio::test)]
-#[cfg(feature = "kad")]
+#[cfg(feature = "full")]
 async fn dht_newest_record_wins_across_peer_id_change() {
     // We have a quorum of 3 for getting DHT records, so we need at least 3 peers
     let (networks, keys) = create_network_with_n_peers(3).await;
@@ -656,7 +656,7 @@ async fn dht_newest_record_wins_across_peer_id_change() {
 }
 
 #[test(tokio::test)]
-#[cfg(feature = "kad")]
+#[cfg(feature = "full")]
 async fn dht_get_with_verifier_failure_returns_error() {
     let addr1 = multiaddr![Memory(rand::random::<u64>())];
     let addr2 = multiaddr![Memory(rand::random::<u64>())];
