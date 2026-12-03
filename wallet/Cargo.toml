@@ -15,7 +15,6 @@ keywords.workspace = true
 workspace = true
 
 [dependencies]
-itertools = "0.15"
 serde = "1.0"
 thiserror = "2.0"
 

@@ -32,11 +32,8 @@ tokio = { version = "1.52", features = [
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
 
-nimiq-account = { workspace = true }
-nimiq-bls = { workspace = true }
 nimiq-hash = { workspace = true }
 nimiq-jsonrpc-client = { workspace = true, features = ["http-client", "websocket-client"] }
-nimiq-jsonrpc-core = { workspace = true }
 nimiq-keys = { workspace = true }
 nimiq-primitives = { workspace = true }
 nimiq-rpc-interface = { workspace = true }

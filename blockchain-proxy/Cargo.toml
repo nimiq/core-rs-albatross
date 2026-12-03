@@ -17,7 +17,6 @@ workspace = true
 [dependencies]
 futures = { workspace = true }
 parking_lot = "0.13"
-tokio-stream = { version = "0.1", features = ["sync"] }
 
 nimiq-block = { workspace = true }
 nimiq-blockchain = { workspace = true, optional = true }
@@ -25,7 +24,6 @@ nimiq-blockchain-interface = { workspace = true }
 nimiq-hash = { workspace = true }
 nimiq-light-blockchain = { workspace = true }
 nimiq-primitives = { workspace = true }
-nimiq-transaction = { workspace = true }
 
 [features]
 full = ["nimiq-blockchain"]

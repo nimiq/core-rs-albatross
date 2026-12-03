@@ -17,7 +17,6 @@ workspace = true
 [dependencies]
 hex = "0.4"
 log = { workspace = true }
-parking_lot = "0.13"
 rand = "0.10"
 serde = "1.0"
 thiserror = "2.0"
@@ -29,7 +28,6 @@ nimiq-database-value = { workspace = true }
 nimiq-database-value-derive = { workspace = true }
 nimiq-hash = { workspace = true }
 nimiq-keys = { workspace = true, features = ["serde-derive"] }
-nimiq-macros = { workspace = true }
 nimiq-primitives = { workspace = true, features = ["coin", "policy", "serde-derive", "slots", "tree-proof", "trie"] }
 nimiq-serde = { workspace = true }
 nimiq-transaction = { workspace = true }

@@ -38,7 +38,6 @@ instant = { version = "0.1", features = ["wasm-bindgen"] }
 log = { workspace = true }
 log-panics = { version = "2.1", features = ["with-backtrace"], optional = true }
 parking_lot = "0.13"
-rand = "0.10"
 rustls = { version = "0.23.40", default-features = false, features = [
     "ring",
 ], optional = true }
@@ -47,6 +46,8 @@ serde = "1.0"
 serde_json = { version = "1.0", features = ["preserve_order"], optional = true }
 signal-hook = { version = "0.4", optional = true }
 thiserror = "2.0"
+# Not used directly: `web-logging` enables its `wasm-bindgen` feature, which nimiq-log's
+# timestamps need on wasm.
 time = { version = "0.3", optional = true }
 tokio = { version = "1.52", features = ["rt"], optional = true }
 toml = "1.1"
@@ -67,7 +68,6 @@ nimiq-consensus = { workspace = true, default-features = false }
 nimiq-database = { workspace = true, optional = true }
 nimiq-dht = { workspace = true, optional = true }
 nimiq-genesis = { workspace = true, default-features = false }
-nimiq-jsonrpc-core = { workspace = true, optional = true }
 nimiq-jsonrpc-server = { workspace = true, optional = true }
 nimiq-keys = { workspace = true }
 nimiq-light-blockchain = { workspace = true }
@@ -80,7 +80,6 @@ nimiq-network-interface = { workspace = true }
 nimiq-primitives = { workspace = true, features = ["networks"] }
 nimiq-rpc-server = { workspace = true, optional = true }
 nimiq-serde = { workspace = true }
-nimiq-time = { workspace = true }
 nimiq-utils = { workspace = true, features = ["credentials", "time", "key-store"] }
 nimiq-validator = { workspace = true, optional = true, features = [
     "trusted_push",
@@ -132,7 +131,6 @@ parallel = [
     "nimiq-primitives/parallel",
 ]
 rpc-server = [
-    "nimiq-jsonrpc-core",
     "nimiq-jsonrpc-server",
     "nimiq-rpc-server",
     "nimiq-wallet",

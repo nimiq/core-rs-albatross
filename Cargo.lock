@@ -3892,7 +3892,6 @@ dependencies = [
  "nimiq-genesis-builder",
  "nimiq-hash",
  "nimiq-keys",
- "nimiq-macros",
  "nimiq-primitives",
  "nimiq-serde",
  "nimiq-test-log",
@@ -3901,7 +3900,6 @@ dependencies = [
  "nimiq-trie",
  "nimiq-utils",
  "nimiq-vrf",
- "parking_lot 0.13.0",
  "rand 0.10.4",
  "serde",
  "tempfile",
@@ -3915,8 +3913,6 @@ version = "2.4.0"
 dependencies = [
  "ark-ec",
  "ark-serialize",
- "bitflags 2.13.2",
- "byteorder",
  "hex",
  "nimiq-bls",
  "nimiq-collections",
@@ -3925,17 +3921,14 @@ dependencies = [
  "nimiq-hash",
  "nimiq-hash_derive",
  "nimiq-keys",
- "nimiq-macros",
  "nimiq-network-interface",
  "nimiq-primitives",
  "nimiq-serde",
  "nimiq-test-log",
  "nimiq-test-utils",
  "nimiq-transaction",
- "nimiq-utils",
  "nimiq-vrf",
  "serde",
- "serde_repr",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3997,10 +3990,8 @@ dependencies = [
  "nimiq-test-log",
  "nimiq-transaction",
  "nimiq-vrf",
- "parking_lot 0.13.0",
  "serde",
  "thiserror 2.0.21",
- "tokio-stream",
  "tracing",
 ]
 
@@ -4015,9 +4006,7 @@ dependencies = [
  "nimiq-hash",
  "nimiq-light-blockchain",
  "nimiq-primitives",
- "nimiq-transaction",
  "parking_lot 0.13.0",
- "tokio-stream",
 ]
 
 [[package]]
@@ -4029,7 +4018,6 @@ dependencies = [
  "ark-mnt6-753",
  "ark-serialize",
  "ark-std",
- "byteorder",
  "hex",
  "nimiq-hash",
  "nimiq-hash_derive",
@@ -4037,7 +4025,6 @@ dependencies = [
  "nimiq-test-log",
  "nimiq-test-utils",
  "nimiq-utils",
- "parking_lot 0.13.0",
  "rand 0.10.4",
  "rand_core_compat",
  "serde",
@@ -4075,7 +4062,6 @@ version = "2.4.0"
 dependencies = [
  "futures-util",
  "hashlink 0.12.2",
- "hex",
  "instant",
  "nimiq-account",
  "nimiq-block",
@@ -4085,7 +4071,6 @@ dependencies = [
  "nimiq-bls",
  "nimiq-database",
  "nimiq-genesis",
- "nimiq-genesis-builder",
  "nimiq-hash",
  "nimiq-keys",
  "nimiq-light-blockchain",
@@ -4101,7 +4086,6 @@ dependencies = [
  "nimiq-time",
  "nimiq-transaction",
  "nimiq-transaction-builder",
- "nimiq-trie",
  "nimiq-utils",
  "parking_lot 0.13.0",
  "pin-project",
@@ -4145,10 +4129,8 @@ dependencies = [
 name = "nimiq-dht"
 version = "2.4.0"
 dependencies = [
- "nimiq-blockchain-interface",
  "nimiq-blockchain-proxy",
  "nimiq-keys",
- "nimiq-log",
  "nimiq-network-interface",
  "nimiq-network-libp2p",
  "nimiq-serde",
@@ -4177,30 +4159,22 @@ dependencies = [
 name = "nimiq-genesis"
 version = "2.4.0"
 dependencies = [
- "hex",
  "nimiq-block",
  "nimiq-bls",
  "nimiq-database",
  "nimiq-genesis-builder",
  "nimiq-hash",
- "nimiq-hash_derive",
  "nimiq-keys",
- "nimiq-macros",
  "nimiq-primitives",
  "nimiq-serde",
- "nimiq-transaction",
- "nimiq-utils",
- "serde",
  "tracing",
  "tracing-subscriber",
- "url",
 ]
 
 [[package]]
 name = "nimiq-genesis-builder"
 version = "2.4.0"
 dependencies = [
- "hex",
  "nimiq-account",
  "nimiq-block",
  "nimiq-bls",
@@ -4231,7 +4205,6 @@ dependencies = [
  "instant",
  "nimiq-bls",
  "nimiq-collections",
- "nimiq-hash",
  "nimiq-network-interface",
  "nimiq-network-mock",
  "nimiq-serde",
@@ -4395,7 +4368,6 @@ dependencies = [
  "nimiq-database",
  "nimiq-dht",
  "nimiq-genesis",
- "nimiq-jsonrpc-core",
  "nimiq-jsonrpc-server",
  "nimiq-keys",
  "nimiq-light-blockchain",
@@ -4409,13 +4381,11 @@ dependencies = [
  "nimiq-rpc-server",
  "nimiq-serde",
  "nimiq-test-log",
- "nimiq-time",
  "nimiq-utils",
  "nimiq-validator",
  "nimiq-validator-network",
  "nimiq-wallet",
  "parking_lot 0.13.0",
- "rand 0.10.4",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -4452,7 +4422,6 @@ dependencies = [
  "nimiq-vrf",
  "parking_lot 0.13.0",
  "rand 0.10.4",
- "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -4493,7 +4462,6 @@ dependencies = [
  "nimiq-blockchain-interface",
  "nimiq-bls",
  "nimiq-database",
- "nimiq-genesis",
  "nimiq-genesis-builder",
  "nimiq-hash",
  "nimiq-keys",
@@ -4510,7 +4478,6 @@ dependencies = [
  "nimiq-vrf",
  "parking_lot 0.13.0",
  "prometheus-client 0.26.0",
- "serde",
  "thiserror 2.0.21",
  "tokio",
  "tokio-metrics",
@@ -4598,9 +4565,7 @@ dependencies = [
  "nimiq-utils",
  "serde",
  "thiserror 2.0.21",
- "tokio",
  "tokio-stream",
- "tracing",
 ]
 
 [[package]]
@@ -4610,7 +4575,6 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-util",
- "hex",
  "instant",
  "ip_network",
  "libp2p",
@@ -4625,7 +4589,6 @@ dependencies = [
  "nimiq-utils",
  "parking_lot 0.13.0",
  "pin-project",
- "pin-project-lite",
  "prometheus-client 0.26.0",
  "rand 0.10.4",
  "serde",
@@ -4634,7 +4597,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
- "unsigned-varint 0.8.0",
 ]
 
 [[package]]
@@ -4663,8 +4625,6 @@ name = "nimiq-primitives"
 version = "2.4.0"
 dependencies = [
  "ark-ec",
- "ark-mnt6-753",
- "ark-serialize",
  "byteorder",
  "cfg_eval",
  "hex",
@@ -4677,7 +4637,6 @@ dependencies = [
  "nimiq-test-log",
  "nimiq-utils",
  "once_cell",
- "parking_lot 0.13.0",
  "rayon",
  "regex",
  "serde",
@@ -4685,7 +4644,6 @@ dependencies = [
  "serde_repr",
  "thiserror 2.0.21",
  "tracing",
- "tsify",
  "wasm-bindgen",
 ]
 
@@ -4698,11 +4656,8 @@ dependencies = [
  "clap",
  "dotenvy",
  "futures-util",
- "nimiq-account",
- "nimiq-bls",
  "nimiq-hash",
  "nimiq-jsonrpc-client",
- "nimiq-jsonrpc-core",
  "nimiq-keys",
  "nimiq-primitives",
  "nimiq-rpc-interface",
@@ -4717,14 +4672,12 @@ dependencies = [
 name = "nimiq-rpc-interface"
 version = "2.4.0"
 dependencies = [
- "ark-mnt6-753",
  "async-trait",
  "clap",
  "futures-util",
  "hex",
  "nimiq-account",
  "nimiq-block",
- "nimiq-blockchain",
  "nimiq-blockchain-interface",
  "nimiq-blockchain-proxy",
  "nimiq-bls",
@@ -4739,7 +4692,6 @@ dependencies = [
  "nimiq-serde",
  "nimiq-transaction",
  "nimiq-vrf",
- "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -4754,12 +4706,10 @@ dependencies = [
  "futures-util",
  "hex",
  "nimiq-account",
- "nimiq-block",
  "nimiq-blockchain",
  "nimiq-blockchain-interface",
  "nimiq-blockchain-proxy",
  "nimiq-bls",
- "nimiq-collections",
  "nimiq-consensus",
  "nimiq-database",
  "nimiq-hash",
@@ -4777,8 +4727,6 @@ dependencies = [
  "nimiq-transaction-builder",
  "nimiq-utils",
  "nimiq-validator",
- "nimiq-validator-network",
- "nimiq-vrf",
  "nimiq-wallet",
  "parking_lot 0.13.0",
  "serde",
@@ -4818,7 +4766,6 @@ dependencies = [
  "clap",
  "futures-util",
  "nimiq-block",
- "nimiq-blockchain",
  "nimiq-blockchain-interface",
  "nimiq-keys",
  "nimiq-lib",
@@ -4830,7 +4777,6 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "tokio",
- "tokio-metrics",
  "toml",
  "tracing",
 ]
@@ -4848,7 +4794,6 @@ dependencies = [
  "serde",
  "tokio",
  "tokio-stream",
- "tokio-util",
  "tracing",
 ]
 
@@ -4914,7 +4859,6 @@ dependencies = [
  "parking_lot 0.13.0",
  "paste",
  "rand 0.10.4",
- "serde",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -4960,7 +4904,6 @@ dependencies = [
  "syn 3.0.10",
  "thiserror 2.0.21",
  "toml",
- "tracing",
 ]
 
 [[package]]
@@ -4988,7 +4931,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
- "tsify",
  "url",
  "wasm-bindgen",
 ]
@@ -5014,14 +4956,11 @@ dependencies = [
 name = "nimiq-trie"
 version = "2.4.0"
 dependencies = [
- "hex",
  "nimiq-database",
  "nimiq-hash",
  "nimiq-primitives",
  "nimiq-serde",
  "nimiq-test-log",
- "serde",
- "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -5059,11 +4998,9 @@ dependencies = [
 name = "nimiq-validator"
 version = "2.4.0"
 dependencies = [
- "byteorder",
  "futures-util",
  "hashlink 0.12.2",
  "hex",
- "instant",
  "nimiq-account",
  "nimiq-block",
  "nimiq-blockchain",
@@ -5125,7 +5062,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -5155,7 +5091,6 @@ name = "nimiq-wallet"
 version = "2.4.0"
 dependencies = [
  "hex",
- "itertools 0.15.0",
  "nimiq-database",
  "nimiq-database-value",
  "nimiq-database-value-derive",
@@ -5204,7 +5139,6 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_bytes",
- "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

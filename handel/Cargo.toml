@@ -25,7 +25,6 @@ tokio = { version = "1.52", features = ["rt"] }
 
 nimiq-bls = { workspace = true }
 nimiq-collections = { workspace = true }
-nimiq-hash = { workspace = true }
 nimiq-serde = { workspace = true }
 nimiq-time = { workspace = true }
 nimiq-utils = { workspace = true, features = ["futures"] }

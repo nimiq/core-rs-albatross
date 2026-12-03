@@ -15,15 +15,14 @@ keywords.workspace = true
 workspace = true
 
 [dependencies]
-byteorder = "1.5.0"
 hex = "0.4"
 log = { workspace = true }
-parking_lot = { version = "0.13.0", optional = true }
 rand = "0.10"
 rand_core_compat = { version = "0.1", features = ["rand_core_0_6", "rand_core_0_10"] }
 serde = { version = "1.0", optional = true }
 thiserror = "2.0"
 
+# Not used directly: enables `std` for the arkworks crates.
 ark-std = "0.6"
 ark-ff = "0.6"
 ark-ec = "0.6"

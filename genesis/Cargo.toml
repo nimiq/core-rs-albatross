@@ -16,23 +16,15 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
-hex = "0.4"
 log = { workspace = true }
-serde = "1.0"
-url = "2.5"
 
 nimiq-block = { workspace = true }
 nimiq-bls = { workspace = true }
 nimiq-database = { workspace = true, optional = true }
 nimiq-genesis-builder = { workspace = true, optional = true }
 nimiq-hash = { workspace = true }
-nimiq-hash_derive = { workspace = true }
-nimiq-keys = { workspace = true }
-nimiq-macros = { workspace = true }
 nimiq-primitives = { workspace = true, features = ["coin", "networks"] }
 nimiq-serde = { workspace = true }
-nimiq-transaction = { workspace = true }
-nimiq-utils = { workspace = true, features = ["time"] }
 
 [build-dependencies]
 log = { workspace = true }

@@ -15,19 +15,16 @@ keywords.workspace = true
 workspace = true
 
 [dependencies]
-ark-mnt6-753 = "0.6"
 async-trait = "0.1"
 clap = { version = "4.6", features = ["derive"] }
 futures = { workspace = true }
 hex = "0.4"
-parking_lot = "0.13"
 serde = "1.0"
 serde_with = "3.22"
 thiserror = "2.0"
 
 nimiq-account = { workspace = true }
 nimiq-block = { workspace = true }
-nimiq-blockchain = { workspace = true }
 nimiq-blockchain-interface = { workspace = true }
 nimiq-blockchain-proxy = { workspace = true }
 nimiq-bls = { workspace = true, features = ["serde-derive"] }

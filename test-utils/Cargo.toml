@@ -36,7 +36,6 @@ log = { workspace = true }
 parking_lot = "0.13"
 paste = "1.0"
 rand = "0.10"
-serde = "1.0"
 tempfile = "3.27"
 tokio = { version = "1.52", features = ["rt", "time", "tracing"] }
 tokio-stream = "0.1"

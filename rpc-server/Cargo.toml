@@ -27,12 +27,10 @@ tokio = "1.52"
 tokio-stream = "0.1"
 
 nimiq-account = { workspace = true }
-nimiq-block = { workspace = true }
 nimiq-blockchain = { workspace = true }
 nimiq-blockchain-interface = { workspace = true }
 nimiq-blockchain-proxy = { workspace = true, features = ["full"] }
 nimiq-bls = { workspace = true, features = ["serde-derive"] }
-nimiq-collections = { workspace = true }
 nimiq-consensus = { workspace = true, features = ["full"] }
 nimiq-database = { workspace = true }
 nimiq-hash = { workspace = true }
@@ -56,6 +54,4 @@ nimiq-transaction-builder = { workspace = true, features = [
 ] }
 nimiq-utils = { workspace = true, features = ["otp"] }
 nimiq-validator = { workspace = true }
-nimiq-validator-network = { workspace = true }
-nimiq-vrf = { workspace = true, features = ["serde-derive"] }
 nimiq-wallet = { workspace = true, features = ["store"] }

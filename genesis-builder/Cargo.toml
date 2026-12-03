@@ -15,7 +15,6 @@ keywords.workspace = true
 workspace = true
 
 [dependencies]
-hex = "0.4"
 log = { workspace = true }
 serde = "1.0"
 thiserror = "2.0"
