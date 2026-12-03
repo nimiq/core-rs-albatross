@@ -12,7 +12,7 @@ impl Hash {
     /// Blake2b is used for example to compute a public key's address.
     ///
     /// [Blake2b]: https://en.wikipedia.org/wiki/BLAKE_(hash_function)
-    #[wasm_bindgen(js_name = computeBlake2b)]
+    #[wasm_bindgen(js_name = computeBlake2b, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_blake2b(data: &[u8]) -> Vec<u8> {
         nimiq_hash::Hasher::digest(nimiq_hash::Blake2bHasher::default(), data).serialize_to_vec()
     }
@@ -20,7 +20,7 @@ impl Hash {
     /// Computes a 32-byte [SHA256] hash from the input data.
     ///
     /// [SHA256]: https://en.wikipedia.org/wiki/SHA-2
-    #[wasm_bindgen(js_name = computeSha256)]
+    #[wasm_bindgen(js_name = computeSha256, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_sha256(data: &[u8]) -> Vec<u8> {
         nimiq_hash::Hasher::digest(nimiq_hash::Sha256Hasher::default(), data).serialize_to_vec()
     }
@@ -28,7 +28,7 @@ impl Hash {
     /// Computes a 64-byte [SHA512] hash from the input data.
     ///
     /// [SHA512]: https://en.wikipedia.org/wiki/SHA-2
-    #[wasm_bindgen(js_name = computeSha512)]
+    #[wasm_bindgen(js_name = computeSha512, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_sha512(data: &[u8]) -> Vec<u8> {
         nimiq_hash::Hasher::digest(nimiq_hash::sha512::Sha512Hasher::default(), data)
             .serialize_to_vec()
@@ -44,7 +44,7 @@ impl Hash {
     /// `derived_key_length` specifies the number of bytes that are output.
     ///
     /// [Argon2d]: https://en.wikipedia.org/wiki/Argon2
-    #[wasm_bindgen(js_name = computeNimiqArgon2d)]
+    #[wasm_bindgen(js_name = computeNimiqArgon2d, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_nimiq_argon2d(
         password: &[u8],
         salt: &[u8],
@@ -70,7 +70,7 @@ impl Hash {
     /// `derived_key_length` specifies the number of bytes that are output.
     ///
     /// [Argon2id]: https://en.wikipedia.org/wiki/Argon2
-    #[wasm_bindgen(js_name = computeNimiqArgon2id)]
+    #[wasm_bindgen(js_name = computeNimiqArgon2id, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_nimiq_argon2id(
         password: &[u8],
         salt: &[u8],

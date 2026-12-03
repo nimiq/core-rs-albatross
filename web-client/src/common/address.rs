@@ -130,6 +130,7 @@ impl Address {
 
     /// Returns the byte representation of the address.
     #[cfg(feature = "primitives")]
+    #[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize(&self) -> Vec<u8> {
         self.inner.serialize_to_vec()
     }

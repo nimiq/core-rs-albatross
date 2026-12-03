@@ -72,6 +72,7 @@ impl KeyPair {
     }
 
     /// Serializes the keypair to a byte array.
+    #[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize(&self) -> Vec<u8> {
         let mut vec = self.inner.serialize_to_vec();
         vec.push(0); // Unlocked state (locking is not yet implemented)

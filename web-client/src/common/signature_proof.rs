@@ -193,6 +193,7 @@ impl SignatureProof {
     }
 
     /// Serializes the proof to a byte array, e.g. for assigning it to a `transaction.proof` field.
+    #[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize(&self) -> Vec<u8> {
         self.inner.serialize_to_vec()
     }

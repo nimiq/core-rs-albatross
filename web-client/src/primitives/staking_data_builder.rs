@@ -24,7 +24,7 @@ impl StakingDataBuilder {
     /// 2. Create a signature proof over the transaction with the staker's keypair
     /// 3. Use `StakingDataBuilder.setProof(tx.data, proof)` to set the created proof on the staking data
     /// 4. Set the updated staking data back on the transaction as `tx.data`
-    #[wasm_bindgen(js_name = createStaker)]
+    #[wasm_bindgen(js_name = createStaker, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn create_staker(delegation: &OptionalAddress) -> Result<Vec<u8>, JsError> {
         let delegation = wasm_bindgen_derive::try_from_js_option::<Address>(delegation)
             .map_err(|err| JsError::new(&err))?;
@@ -41,7 +41,7 @@ impl StakingDataBuilder {
     /// Creates staking transaction data for adding stake to a staker.
     ///
     /// Note: This data does not need to be signed seperately and can be used as-is.
-    #[wasm_bindgen(js_name = addStake)]
+    #[wasm_bindgen(js_name = addStake, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn add_stake(staker_address: &Address) -> Vec<u8> {
         IncomingStakingTransactionData::AddStake {
             staker_address: staker_address.native_cloned(),
@@ -56,7 +56,7 @@ impl StakingDataBuilder {
     /// 2. Create a signature proof over the transaction with the staker's keypair
     /// 3. Use `StakingDataBuilder.setProof(tx.data, proof)` to set the created proof on the staking data
     /// 4. Set the updated staking data back on the transaction as `tx.data`
-    #[wasm_bindgen(js_name = updateStaker)]
+    #[wasm_bindgen(js_name = updateStaker, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn update_staker(
         new_delegation: &OptionalAddress,
         reactivate_all_stake: bool,
@@ -83,7 +83,7 @@ impl StakingDataBuilder {
     /// 4. Set the updated staking data back on the transaction as `tx.data`
     ///
     /// Throws when the number given for `new_active_balance` does not fit within a Coin value.
-    #[wasm_bindgen(js_name = setActiveStake)]
+    #[wasm_bindgen(js_name = setActiveStake, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn set_active_stake(new_active_balance: u64) -> Result<Vec<u8>, JsError> {
         let data = IncomingStakingTransactionData::SetActiveStake {
             new_active_balance: Coin::try_from(new_active_balance)?,
@@ -103,7 +103,7 @@ impl StakingDataBuilder {
     /// 4. Set the updated staking data back on the transaction as `tx.data`
     ///
     /// Throws when the number given for `retire_stake` does not fit within a Coin value.
-    #[wasm_bindgen(js_name = retireStake)]
+    #[wasm_bindgen(js_name = retireStake, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn retire_stake(retire_stake: u64) -> Result<Vec<u8>, JsError> {
         let data = IncomingStakingTransactionData::RetireStake {
             retire_stake: Coin::try_from(retire_stake)?,
@@ -115,7 +115,7 @@ impl StakingDataBuilder {
     }
 
     /// Sets the signature proof on the provided staking transaction data.
-    #[wasm_bindgen(js_name = setProof)]
+    #[wasm_bindgen(js_name = setProof, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn set_proof(data: &[u8], proof: &SignatureProof) -> Result<Vec<u8>, JsError> {
         IncomingStakingTransactionData::set_signature_on_data(data, proof.native_cloned())
             .map_err(|e| JsError::new(&e.to_string()))
@@ -124,7 +124,7 @@ impl StakingDataBuilder {
     /// Creates staking transaction data for removing stake from the staking contract.
     ///
     /// Attention: This is used as `senderData` in a transaction with the staking contract as the sender and the staker as signer.
-    #[wasm_bindgen(js_name = removeStake)]
+    #[wasm_bindgen(js_name = removeStake, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn remove_stake() -> Vec<u8> {
         OutgoingStakingTransactionData::RemoveStake.serialize_to_vec()
     }

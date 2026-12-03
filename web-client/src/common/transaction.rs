@@ -208,12 +208,13 @@ impl Transaction {
     }
 
     /// Serializes the transaction's content to be used for creating its signature.
-    #[wasm_bindgen(js_name = serializeContent)]
+    #[wasm_bindgen(js_name = serializeContent, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize_content(&self) -> Vec<u8> {
         self.inner.serialize_content()
     }
 
     /// Serializes the transaction to a byte array.
+    #[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize(&self) -> Vec<u8> {
         self.inner.serialize_to_vec()
     }
@@ -287,7 +288,7 @@ impl Transaction {
     }
 
     /// The transaction's data as a byte array.
-    #[wasm_bindgen(getter, js_name = data)]
+    #[wasm_bindgen(getter, js_name = data, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn recipient_data(&self) -> Vec<u8> {
         self.inner.recipient_data.clone()
     }
@@ -299,13 +300,13 @@ impl Transaction {
     }
 
     /// The transaction's sender data as a byte array.
-    #[wasm_bindgen(getter, js_name = senderData)]
+    #[wasm_bindgen(getter, js_name = senderData, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn sender_data(&self) -> Vec<u8> {
         self.inner.sender_data.clone()
     }
 
     /// The transaction's signature proof as a byte array.
-    #[wasm_bindgen(getter)]
+    #[wasm_bindgen(getter, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn proof(&self) -> Vec<u8> {
         self.inner.proof.clone()
     }

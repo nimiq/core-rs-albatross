@@ -12,7 +12,7 @@ pub struct MerklePath {
 #[wasm_bindgen]
 impl MerklePath {
     /// Returns the hashes in the Merkle path.
-    #[wasm_bindgen(getter)]
+    #[wasm_bindgen(getter, unchecked_return_type = "ReturnType<Uint8Array['slice']>[]")]
     pub fn hashes(&self) -> Vec<Uint8Array> {
         self.inner
             .hashes()
@@ -28,7 +28,7 @@ impl MerklePath {
     }
 
     /// Computes the Merkle root of the path given a leaf hash.
-    #[wasm_bindgen(js_name = computeRoot)]
+    #[wasm_bindgen(js_name = computeRoot, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_root(&self, leaf: &[u8]) -> Result<Vec<u8>, JsError> {
         let leaf_hash = Blake2bHash::deserialize_from_vec(leaf)
             .map_err(|_| JsError::new("Failed to deserialize leaf: not a Blake2b hash"))?;
@@ -36,6 +36,7 @@ impl MerklePath {
     }
 
     /// Serializes the Merkle path into a byte array.
+    #[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize(&self) -> Vec<u8> {
         self.inner.serialize_to_vec()
     }

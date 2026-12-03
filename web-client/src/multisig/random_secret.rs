@@ -60,6 +60,7 @@ impl RandomSecret {
     }
 
     /// Serializes the random secret to a byte array.
+    #[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn serialize(&self) -> Vec<u8> {
         self.inner.serialize_to_vec()
     }

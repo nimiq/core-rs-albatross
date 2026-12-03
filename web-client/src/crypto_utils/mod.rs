@@ -13,7 +13,7 @@ pub struct CryptoUtils;
 impl CryptoUtils {
     #[cfg(feature = "primitives")]
     /// Generates a secure random byte array of the given length.
-    #[wasm_bindgen(js_name = getRandomValues)]
+    #[wasm_bindgen(js_name = getRandomValues, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn get_random_values(length: usize) -> Vec<u8> {
         let mut buf = vec![0u8; length];
         rand::fill(&mut buf[..]);
@@ -24,7 +24,7 @@ impl CryptoUtils {
     /// Computes a 64-byte [HMAC]-SHA512 hash from the input key and data.
     ///
     /// [HMAC]: https://en.wikipedia.org/wiki/HMAC
-    #[wasm_bindgen(js_name = computeHmacSha512)]
+    #[wasm_bindgen(js_name = computeHmacSha512, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_hmac_sha512(key: &[u8], data: &[u8]) -> Vec<u8> {
         compute_hmac_sha512(key, data).as_bytes().to_vec()
     }
@@ -33,7 +33,7 @@ impl CryptoUtils {
     /// Computes a [PBKDF2]-over-SHA512 key from the password with the given parameters.
     ///
     /// [PBKDF2]: https://en.wikipedia.org/wiki/PBKDF2
-    #[wasm_bindgen(js_name = computePBKDF2sha512)]
+    #[wasm_bindgen(js_name = computePBKDF2sha512, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_pbkdf2_sha512(
         password: &[u8],
         salt: &[u8],
@@ -50,7 +50,7 @@ impl CryptoUtils {
     ///
     /// [OTP]: https://en.wikipedia.org/wiki/One-time_pad
     /// [KDF]: https://en.wikipedia.org/wiki/Key_derivation_function
-    #[wasm_bindgen(js_name = otpKdf)]
+    #[wasm_bindgen(js_name = otpKdf, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub async fn otp_kdf(
         message: &[u8],
         key: &[u8],

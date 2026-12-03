@@ -197,6 +197,29 @@ declare global {
 DTS
         fi
     done
+
+    # Byte arrays returned from wasm (`Vec<u8>`, or a `js_sys::Uint8Array` created from a slice) are fresh copies in
+    # their own ArrayBuffer, but wasm-bindgen types them as a bare `Uint8Array`, which TypeScript >= 5.7 reads as
+    # `Uint8Array<ArrayBufferLike>` and WebCrypto doesn't accept as `BufferSource`. Require such return types to be
+    # declared with `#[wasm_bindgen(unchecked_return_type = "ReturnType<Uint8Array['slice']>")]` (or with `[]` for
+    # `Vec<Uint8Array>`), which is `Uint8Array<ArrayBuffer>` on TypeScript >= 5.7 and `Uint8Array` before.
+    # A function that returns a `Uint8Array` it didn't create (e.g. one passed in from JS, which might be a view on a
+    # `SharedArrayBuffer`) must not claim that. It can opt out with `ReturnType<Uint8Array['subarray']>`, which is
+    # `Uint8Array<ArrayBufferLike>` on TypeScript >= 5.7 and `Uint8Array` before.
+    # The check covers methods, getters and properties, optionally `| undefined` and/or wrapped in a `Promise`. It
+    # would also flag input-only fields from custom TypeScript sections, if any are added.
+    # TODO: Once we can update to wasm-bindgen >= 0.2.128 (see #4103), consider `--ts-typed-array-buffers`, which does
+    #  this automatically for `Vec<u8>` returns. It emits `Uint8Array<ArrayBuffer>`, which TypeScript < 5.7 rejects, so
+    #  it would have to be rewritten to the portable form here, and it skips `js_sys::Uint8Array` returns.
+    BARE_UINT8ARRAY_RETURN='(\)|^ *(readonly )?[A-Za-z_$][A-Za-z0-9_$]*\??): (Uint8Array(\[\])?|Promise<Uint8Array(\[\])?( \| undefined)?>)( \| undefined)?;$'
+    if grep -nE "$BARE_UINT8ARRAY_RETURN" dist/types/wasm/*.d.ts >&2; then
+        echo "Error: The return types above are a bare Uint8Array, which TypeScript >= 5.7 doesn't accept as BufferSource." >&2
+        echo "If the function returns a fresh copy (a Vec<u8>, or a Uint8Array created from a slice), declare it with" >&2
+        echo "#[wasm_bindgen(unchecked_return_type = \"ReturnType<Uint8Array['slice']>\")]." >&2
+        echo "If it returns a Uint8Array it didn't create (e.g. one passed in from JS), declare it with" >&2
+        echo "#[wasm_bindgen(unchecked_return_type = \"ReturnType<Uint8Array['subarray']>\")] instead." >&2
+        exit 1
+    fi
 fi
 
 # Build launcher

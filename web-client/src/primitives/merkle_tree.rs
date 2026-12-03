@@ -10,7 +10,7 @@ pub struct MerkleTree;
 #[wasm_bindgen]
 impl MerkleTree {
     /// Computes the root of a Merkle tree from a list of Uint8Arrays.
-    #[wasm_bindgen(js_name = computeRoot)]
+    #[wasm_bindgen(js_name = computeRoot, unchecked_return_type = "ReturnType<Uint8Array['slice']>")]
     pub fn compute_root(values: Vec<Uint8Array>) -> Vec<u8> {
         let mut values: Vec<_> = values.iter().map(|u| u.to_vec()).collect();
         values.sort_unstable();
