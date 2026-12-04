@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(feature = "metrics")]
 use std::sync::Arc;
 
-use nimiq_account::ReservedBalance;
+use nimiq_account::{Account, PendingRelease, ReservedBalance};
 use nimiq_blockchain::Blockchain;
 use nimiq_blockchain_interface::AbstractBlockchain;
 use nimiq_hash::{Blake2bHash, Hash};
@@ -45,6 +45,10 @@ pub(crate) struct MempoolState {
     // block number. Only the key holder can sign such a failure, so the key gets one per block.
     pub(crate) failed_proofs_of_knowledge: HashMap<Address, u32>,
 
+    // What admitting each pending release found. After a block, a release is checked again from
+    // this, without running its bridge's program or folding its path.
+    pub(crate) pending_releases: HashMap<Blake2bHash, PendingRelease>,
+
     #[cfg(feature = "metrics")]
     pub(crate) metrics: Arc<MempoolMetrics>,
 }
@@ -64,6 +68,7 @@ impl MempoolState {
             verified_version,
             pending_voting_key_updates: HashMap::new(),
             failed_proofs_of_knowledge: HashMap::new(),
+            pending_releases: HashMap::new(),
             #[cfg(feature = "metrics")]
             metrics: Default::default(),
         }
@@ -84,12 +89,13 @@ impl MempoolState {
     }
 
     /// The checks of `put` without the insertion, so that they can run before the costly
-    /// signature verification. `put` repeats them under the write lock.
+    /// signature verification. `put` repeats them under the write lock, a release from what this
+    /// returns.
     pub(crate) fn check_put(
         &self,
         blockchain: &Blockchain,
         tx: &Transaction,
-    ) -> Result<(), VerifyErr> {
+    ) -> Result<Option<PendingRelease>, VerifyErr> {
         if tx.uses_small_order_key() {
             return Err(VerifyErr::SmallOrderKey);
         }
@@ -122,17 +128,18 @@ impl MempoolState {
             Some(sender_state) => sender_state.reserved_balance.clone(),
             None => ReservedBalance::new(tx.sender.clone()),
         };
-        blockchain
-            .reserve_balance(&sender_account, tx, &mut reserved_balance)
-            .map_err(reserve_error)?;
-        Ok(())
+        reserve_tx(blockchain, &sender_account, tx, None, &mut reserved_balance)
+            .map_err(reserve_error)
     }
 
+    /// Adds `tx` to the mempool. A release is checked from `checked_release`, what `check_put`
+    /// found for it, if given, and in full otherwise.
     pub(crate) fn put(
         &mut self,
         blockchain: &Blockchain,
         tx: Transaction,
         priority: TxPriority,
+        checked_release: Option<PendingRelease>,
     ) -> Result<(), VerifyErr> {
         // Don't add the same transaction twice.
         let tx_hash = tx.hash();
@@ -167,23 +174,39 @@ impl MempoolState {
             .get_account_if_complete(&tx.sender)
             .ok_or(VerifyErr::NoConsensus)?;
 
-        if let Some(sender_state) = self.state_by_sender.get_mut(&tx.sender) {
+        let checked_release = checked_release.as_ref();
+        let release = if let Some(sender_state) = self.state_by_sender.get_mut(&tx.sender) {
             let reserved_balance = &mut sender_state.reserved_balance;
-            blockchain
-                .reserve_balance(&sender_account, &tx, reserved_balance)
-                .map_err(reserve_error)?;
+            let release = reserve_tx(
+                blockchain,
+                &sender_account,
+                &tx,
+                checked_release,
+                reserved_balance,
+            )
+            .map_err(reserve_error)?;
             sender_state.txns.insert(tx.hash());
+            release
         } else {
             let mut reserved_balance = ReservedBalance::new(tx.sender.clone());
-            blockchain
-                .reserve_balance(&sender_account, &tx, &mut reserved_balance)
-                .map_err(reserve_error)?;
+            let release = reserve_tx(
+                blockchain,
+                &sender_account,
+                &tx,
+                checked_release,
+                &mut reserved_balance,
+            )
+            .map_err(reserve_error)?;
 
             let sender_state = SenderPendingState {
                 reserved_balance,
                 txns: HashSet::from([tx.hash()]),
             };
             self.state_by_sender.insert(tx.sender.clone(), sender_state);
+            release
+        };
+        if let Some(release) = release {
+            self.pending_releases.insert(tx_hash.clone(), release);
         }
 
         // If we are adding a staking transaction we insert it into the control txns container
@@ -222,6 +245,7 @@ impl MempoolState {
             .regular_transactions
             .delete(tx_hash)
             .or_else(|| self.control_transactions.delete(tx_hash))?;
+        let release = self.pending_releases.remove(tx_hash);
 
         // The transaction has left the mempool, whichever way this function returns below.
         #[cfg(feature = "metrics")]
@@ -244,6 +268,7 @@ impl MempoolState {
                 // We don't know the sender account so we can't do any balance tracking.
                 // Throw away all transactions from this sender.
                 for hash in &sender_state.txns {
+                    self.pending_releases.remove(hash);
                     if self
                         .regular_transactions
                         .delete(hash)
@@ -264,9 +289,12 @@ impl MempoolState {
             return Some(tx);
         }
 
-        blockchain
-            .release_balance(&sender_account, &tx, &mut sender_state.reserved_balance)
-            .expect("Failed to release balance");
+        match release {
+            Some(release) => release.release_balance(&mut sender_state.reserved_balance),
+            None => blockchain
+                .release_balance(&sender_account, &tx, &mut sender_state.reserved_balance)
+                .expect("Failed to release balance"),
+        }
 
         if sender_state.txns.is_empty() {
             self.state_by_sender.remove(&tx.sender);
@@ -289,6 +317,36 @@ impl MempoolState {
         let mut expired_txns = self.control_transactions.get_expired_txns(block_number);
         expired_txns.append(&mut self.regular_transactions.get_expired_txns(block_number));
         expired_txns
+    }
+}
+
+/// Reserves what `tx` takes from its sender, `sender_account`, in `reserved_balance`. A release is
+/// checked from `checked_release`, what checking it in full found, if given, and in full
+/// otherwise; what the check found is returned, so that it need not run in full again.
+fn reserve_tx(
+    blockchain: &Blockchain,
+    sender_account: &Account,
+    tx: &Transaction,
+    checked_release: Option<&PendingRelease>,
+    reserved_balance: &mut ReservedBalance,
+) -> Result<Option<PendingRelease>, AccountError> {
+    let (Account::Bridge(bridge), AccountType::Bridge) = (sender_account, tx.sender_type) else {
+        return blockchain
+            .reserve_balance(sender_account, tx, reserved_balance)
+            .map(|()| None);
+    };
+    let store = blockchain.state.accounts.data_store(&tx.sender);
+    let db_txn = blockchain.read_transaction();
+    let data_store = store.read(&db_txn);
+    match checked_release {
+        Some(release) => {
+            let oracle = bridge.oracle(&data_store)?;
+            bridge.reserve_pending_release(release, &oracle, reserved_balance, &data_store)?;
+            Ok(Some(release.clone()))
+        }
+        None => bridge
+            .reserve_release(tx, reserved_balance, &data_store)
+            .map(Some),
     }
 }
 

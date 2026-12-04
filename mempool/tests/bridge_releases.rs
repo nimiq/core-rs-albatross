@@ -2,7 +2,8 @@
 //!
 //! A release that fails makes its block invalid, so the mempool admits a release only if it would
 //! succeed against the current state, holds one release per target, and evicts a pending release
-//! once a block uses its nonce or overwrites the oracle slot its proof ends in.
+//! once a block uses its nonce or overwrites the oracle slot its proof ends in. After a block, it
+//! checks a pending release again from what admitting it found, without its program or path.
 
 use std::sync::Arc;
 
@@ -13,8 +14,11 @@ use nimiq_primitives::{
     account::AccountError, coin::Coin, key_nibbles::KeyNibbles, transaction::TransactionError,
 };
 use nimiq_test_log::test;
-use nimiq_test_utils::bridge::{blake2b, key, record_leaf, BridgeChain, TARGET_KEY};
+use nimiq_test_utils::bridge::{
+    blake2b, key, record_leaf, BridgeChain, ORACLE_DEPOSIT, TARGET_KEY,
+};
 use nimiq_transaction::Transaction;
+use nimiq_transaction_builder::TransactionBuilder;
 
 const AMOUNT: u64 = 500;
 
@@ -150,6 +154,96 @@ async fn the_mempool_evicts_a_release_once_its_slot_is_overwritten() {
         Ok(())
     );
     assert_eq!(pending(&mempool), vec![extended]);
+}
+
+/// The releases of one bridge are checked one by one after a block, so a block that leaves them in
+/// different states evicts exactly the ones it invalidates: here the two whose slots an update
+/// overwrites and the one whose nonce another release uses. An evicted release's reservation is
+/// given back, so its burn's release with an extended proof is admitted again.
+#[test(tokio::test)]
+async fn the_mempool_checks_each_pending_release_of_a_bridge_again() {
+    // Four slots, one per release, so that a two-value update overwrites the first two.
+    let chain = BridgeChain::new(4);
+    let targets: Vec<KeyPair> = (1..=4u8)
+        .map(|i| KeyPair::from(PrivateKey::from([i; 32])))
+        .collect();
+    let burns: Vec<Vec<u8>> = targets
+        .iter()
+        .map(|target| chain.burn(&address(target), AMOUNT, 1))
+        .collect();
+    chain.push_block(vec![
+        chain.update(burns.iter().map(|burn| record_leaf(burn)).collect())
+    ]);
+    let mempool = mempool(&chain);
+
+    let releases: Vec<Transaction> = targets
+        .iter()
+        .zip(&burns)
+        .enumerate()
+        .map(|(index, (target, burn))| {
+            chain.release(target, AMOUNT, burn.clone(), index as u64, &[])
+        })
+        .collect();
+    for release in &releases {
+        assert_eq!(mempool.add_transaction(release.clone(), None).await, Ok(()));
+    }
+
+    adopt(&chain, &mempool, vec![chain.lock(AMOUNT)]);
+    assert_eq!(
+        pending(&mempool),
+        sorted(releases.clone()),
+        "a lock leaves them all valid"
+    );
+
+    let later_roots = vec![blake2b(b"root 4"), blake2b(b"root 5")];
+    let variant = chain.release_with_fee(&targets[2], AMOUNT, 10, burns[2].clone(), 2, &[]);
+    adopt(
+        &chain,
+        &mempool,
+        vec![variant, chain.update(later_roots.clone())],
+    );
+    assert_eq!(pending(&mempool), vec![releases[3].clone()]);
+
+    let extended = chain.release(&targets[0], AMOUNT, burns[0].clone(), 0, &later_roots[..1]);
+    assert_eq!(
+        mempool.add_transaction(extended.clone(), None).await,
+        Ok(())
+    );
+    assert_eq!(
+        pending(&mempool),
+        sorted(vec![extended, releases[3].clone()])
+    );
+}
+
+/// A pending release is checked against its bridge's oracle as the chain now holds it, so it is
+/// evicted once the oracle's owner withdraws the oracle, which deletes it.
+#[test(tokio::test)]
+async fn the_mempool_evicts_a_release_once_its_oracle_is_withdrawn() {
+    let chain = BridgeChain::new(10);
+    let burn = chain.burn(&address(&target()), AMOUNT, 1);
+    chain.push_block(vec![chain.update(vec![record_leaf(&burn)])]);
+    let mempool = mempool(&chain);
+
+    let release = chain.release(&target(), AMOUNT, burn, 0, &[]);
+    assert_eq!(mempool.add_transaction(release.clone(), None).await, Ok(()));
+
+    let withdrawal = TransactionBuilder::new_delete_oracle(
+        &chain.owner,
+        chain.oracle.clone(),
+        address(&chain.owner),
+        Coin::from_u64_unchecked(ORACLE_DEPOSIT),
+        Coin::ZERO,
+        chain.validity_start_height,
+        chain.node.blockchain.read().network_id,
+    )
+    .unwrap();
+    adopt(&chain, &mempool, vec![withdrawal]);
+    assert_eq!(pending(&mempool), vec![]);
+
+    assert_eq!(
+        mempool.add_transaction(release, None).await,
+        Err(VerifyErr::InvalidAccount(AccountError::InvalidForSender)),
+    );
 }
 
 // A node that is still syncing its accounts tree may hold the bridge but not every account or

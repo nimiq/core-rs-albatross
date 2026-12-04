@@ -68,7 +68,7 @@ pub(crate) fn verify_tx(
 
     // 1. Cheap stateful checks first, under read locks. Signature and proof verification can cost
     //    tens of milliseconds, so nothing that would be refused anyway should reach it.
-    {
+    let checked_release = {
         let blockchain = blockchain.read();
         check_chain_state(&blockchain, &transaction, &hash)?;
 
@@ -89,9 +89,10 @@ pub(crate) fn verify_tx(
             //  - filter.accepts_recipient_balance()
         }
 
-        mempool_state.check_put(&blockchain, &transaction)?;
+        let checked_release = mempool_state.check_put(&blockchain, &transaction)?;
         check_validator_exists(&blockchain, &transaction)?;
-    }
+        checked_release
+    };
 
     // 2. Verify transaction signature (and other stuff) using the cached protocol version.
     if let Err(err) = transaction.verify_mut(network_id, protocol_version) {
@@ -105,11 +106,12 @@ pub(crate) fn verify_tx(
     }
 
     // 3. Add transaction to the mempool. The chain may have moved meanwhile, so the chain checks
-    //    run again and put() repeats the balance checks under the write lock.
+    //    run again and put() repeats the balance checks under the write lock, a release's from
+    //    what step 1 found.
     let blockchain = blockchain.read();
     check_chain_state(&blockchain, &transaction, &hash)?;
     let mut mempool_state = mempool_state.write();
-    mempool_state.put(&blockchain, transaction, priority)?;
+    mempool_state.put(&blockchain, transaction, priority, checked_release)?;
 
     Ok(())
 }

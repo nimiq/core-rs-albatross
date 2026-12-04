@@ -5,6 +5,8 @@ use nimiq_primitives::{account::AccountError, trie::error::MerkleRadixTrieError}
 use nimiq_transaction::{inherent::Inherent, Transaction};
 use thiserror::Error;
 
+#[cfg(feature = "interaction-traits")]
+pub use crate::account::bridge_contract::PendingRelease;
 #[cfg(feature = "accounts")]
 pub use crate::accounts::{Accounts, AccountsTrie};
 #[cfg(feature = "interaction-traits")]
