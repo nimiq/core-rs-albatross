@@ -596,33 +596,11 @@ fn bridge_creation_rejects_a_program_that_needs_expected_values() {
     )]);
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
 
-    // A creation transaction, signed by its sender, for the standard program followed by `op`.
+    // The standard program followed by `op`.
     let creation = |op: Option<ValidationOp>| {
         let mut operations = standard_program().operations;
         operations.extend(op);
-        let creation_data = BridgeCreationData {
-            owner: Address::from(&owner.public),
-            oracle_address: oracle_addr(),
-            source_chain_id: SOURCE_CHAIN_ID,
-            chain_config: ChainConfig {
-                validation_program: ValidationProgram::new(operations),
-                ..chain_config()
-            },
-        };
-        let mut tx = Transaction::new_contract_creation(
-            Address::from(&owner.public),
-            AccountType::Basic,
-            vec![],
-            AccountType::Bridge,
-            creation_data.serialize_to_vec(),
-            Coin::from_u64_unchecked(BRIDGE_DEPOSIT),
-            Coin::ZERO,
-            1,
-            NetworkId::UnitAlbatross,
-        );
-        tx.proof = SignatureProof::from_ed25519(owner.public, owner.sign(&tx.serialize_content()))
-            .serialize_to_vec();
-        tx
+        bridge_creation_tx(&owner, operations)
     };
     let create = |tx: &Transaction| {
         test.test_create_new_contract::<BridgeContract>(
@@ -662,6 +640,88 @@ fn bridge_creation_rejects_a_program_that_needs_expected_values() {
             "a program with {op:?} must not create a bridge",
         );
     }
+}
+
+/// Every release runs its bridge's program, and an operation can copy the whole payload, so
+/// creation caps the program's length. A program at the cap still creates the bridge, while one
+/// operation more is refused both when the transaction is verified and when the bridge would be
+/// created.
+#[test]
+fn bridge_creation_rejects_a_program_over_the_operation_cap() {
+    let owner = KeyPair::generate_default_csprng();
+    let burn_data = make_burn_data(&nimiq_target(), RELEASE_AMOUNT, 1, SOURCE_CHAIN_ID);
+    let test = TestCommitRevert::with_initial_state(&[(
+        oracle_addr(),
+        Account::Oracle(make_single_state_oracle(&burn_data)),
+    )]);
+    let bs = BlockState::new(1, 1, Policy::max_supported_version());
+
+    // The standard program padded to `len` operations; the padding is left on the stack.
+    let creation = |len: usize| {
+        let mut operations = standard_program().operations;
+        operations.resize(len, ValidationOp::PushConst(0));
+        bridge_creation_tx(&owner, operations)
+    };
+    let create = |tx: &Transaction| {
+        test.test_create_new_contract::<BridgeContract>(
+            tx,
+            Coin::ZERO,
+            &bs,
+            &mut TransactionLog::empty(),
+            false,
+        )
+    };
+
+    let at_cap = creation(Policy::MAX_BRIDGE_PROGRAM_OPERATIONS);
+    assert_eq!(
+        at_cap.verify(NetworkId::UnitAlbatross, Policy::max_supported_version()),
+        Ok(())
+    );
+    assert!(
+        create(&at_cap).is_ok(),
+        "a program at the cap creates a bridge"
+    );
+
+    let over_cap = creation(Policy::MAX_BRIDGE_PROGRAM_OPERATIONS + 1);
+    assert_eq!(
+        over_cap.verify(NetworkId::UnitAlbatross, Policy::max_supported_version()),
+        Err(TransactionError::InvalidData),
+        "a program over the cap must not pass verification",
+    );
+    assert_eq!(
+        create(&over_cap).err(),
+        Some(AccountError::InvalidTransaction(
+            TransactionError::InvalidData
+        )),
+        "a program over the cap must not create a bridge",
+    );
+}
+
+/// A creation transaction, signed by `owner`, for a bridge running `operations`.
+fn bridge_creation_tx(owner: &KeyPair, operations: Vec<ValidationOp>) -> Transaction {
+    let creation_data = BridgeCreationData {
+        owner: Address::from(&owner.public),
+        oracle_address: oracle_addr(),
+        source_chain_id: SOURCE_CHAIN_ID,
+        chain_config: ChainConfig {
+            validation_program: ValidationProgram::new(operations),
+            ..chain_config()
+        },
+    };
+    let mut tx = Transaction::new_contract_creation(
+        Address::from(&owner.public),
+        AccountType::Basic,
+        vec![],
+        AccountType::Bridge,
+        creation_data.serialize_to_vec(),
+        Coin::from_u64_unchecked(BRIDGE_DEPOSIT),
+        Coin::ZERO,
+        1,
+        NetworkId::UnitAlbatross,
+    );
+    tx.proof = SignatureProof::from_ed25519(owner.public, owner.sign(&tx.serialize_content()))
+        .serialize_to_vec();
+    tx
 }
 
 // =====================================================================
