@@ -1543,6 +1543,10 @@ fn checked_data_range(
 }
 
 impl ValidationProgram {
+    /// The most operations a bridge's program may have. An operation copies at most the whole
+    /// payload, so this bounds the work of every release.
+    pub const MAX_OPERATIONS: usize = 64;
+
     /// Creates a new validation program with the given operations
     pub fn new(operations: Vec<ValidationOp>) -> Self {
         Self { operations }

@@ -4,17 +4,23 @@
 //! `OutgoingBridgeTransactionData::parse` and verifies the signature. What bounds the payload is
 //! `Policy::MAX_TX_SENDER_DATA_SIZE`, enforced while deserializing an extended transaction, so it
 //! applies to every transaction that arrives over the wire or is read out of a block. These tests
-//! pin that ceiling, so that changing the policy limit or the envelope is a visible decision.
+//! pin that ceiling, and the program cap that bounds the work on it, so that changing the policy
+//! limit, the envelope or the cap is a visible decision.
 
 mod amoy;
 
 use amoy::{amoy_chain_config, AMOY_SOURCE_CONTRACT};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
-use nimiq_primitives::{account::AccountType, coin::Coin, networks::NetworkId, policy::Policy};
+use nimiq_primitives::{
+    account::AccountType, coin::Coin, networks::NetworkId, policy::Policy,
+    transaction::TransactionError,
+};
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_transaction::{
-    account::bridge_contract::OutgoingBridgeTransactionData,
-    bridge_contract::{AnyMerkleProof, BridgeError, OutgoingTransaction},
+    account::bridge_contract::{CreationTransactionData, OutgoingBridgeTransactionData},
+    bridge_contract::{
+        AnyMerkleProof, BridgeError, OutgoingTransaction, ValidationOp, ValidationProgram,
+    },
     SignatureProof, Transaction,
 };
 use nimiq_utils::merkle::MerklePath;
@@ -233,6 +239,55 @@ fn max_size_burn_payload_parses_without_panicking() {
     assert_eq!(parsed.target_chain_id, minimal_parsed.target_chain_id);
     assert_eq!(parsed.source_contract, minimal_parsed.source_contract);
     assert_eq!(parsed.bridge_address, minimal_parsed.bridge_address);
+}
+
+/// The program, not the payload, sets the most work a release can cost: `LoadBytes`, `Dup` and
+/// `Load` each copy up to the whole payload. Creation caps the program, so the worst a creator can
+/// build copies the ceiling-sized payload once per operation, and still releases. Pinned like the
+/// ceiling.
+#[test]
+fn largest_program_copies_the_payload_at_most_once_per_operation() {
+    let max_payload = Policy::MAX_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
+    assert_eq!(
+        ValidationProgram::MAX_OPERATIONS * max_payload,
+        313_408,
+        "the most payload bytes a release's program can copy drifted"
+    );
+
+    // Amoy's program, then the whole payload loaded and duplicated up to the cap.
+    let mut operations = amoy_chain_config().validation_program.operations;
+    operations.extend([
+        ValidationOp::PushConst(0),
+        ValidationOp::PushConst(max_payload as u64),
+        ValidationOp::LoadBytes,
+    ]);
+    operations.resize(ValidationProgram::MAX_OPERATIONS, ValidationOp::Dup);
+    let mut creation = CreationTransactionData {
+        owner: Address::from([0x01u8; 20]),
+        oracle_address: Address::from([0x02u8; 20]),
+        source_chain_id: 80_002,
+        chain_config: amoy_chain_config(),
+    };
+    creation.chain_config.validation_program = ValidationProgram::new(operations.clone());
+    assert_eq!(creation.verify(), Ok(()), "the largest program is accepted");
+
+    let outgoing = OutgoingTransaction {
+        burn_transaction_data: padded_burn_record(max_payload),
+        merkle_proof: empty_path(),
+        oracle_state_index: 0,
+    };
+    let parsed = outgoing
+        .parse_burn_data(&creation.chain_config)
+        .expect("the largest program still releases");
+    assert_eq!(parsed.amount, Coin::from_u64_unchecked(500));
+
+    operations.push(ValidationOp::Dup);
+    creation.chain_config.validation_program = ValidationProgram::new(operations);
+    assert_eq!(
+        creation.verify(),
+        Err(TransactionError::InvalidData),
+        "one operation more is refused"
+    );
 }
 
 /// An empty payload is refused on the path consensus takes, and by the constructor the RPC and the
