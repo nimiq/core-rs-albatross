@@ -12,7 +12,7 @@ use futures::{
     lock::{Mutex, MutexGuard},
     stream::{BoxStream, StreamExt},
 };
-use nimiq_account::ReservedBalance;
+use nimiq_account::{Account, ReservedBalance};
 use nimiq_block::Block;
 use nimiq_blockchain::{Blockchain, TransactionVerificationCache};
 use nimiq_blockchain_interface::AbstractBlockchain;
@@ -424,7 +424,7 @@ impl Mempool {
 
                     // Add the transaction to the mempool. Balance checks are performed within put().
                     mempool_state
-                        .put(&blockchain, tx.clone(), TxPriority::Medium)
+                        .put(&blockchain, tx.clone(), TxPriority::Medium, None)
                         .ok();
                 }
             }
@@ -545,6 +545,7 @@ impl Mempool {
                     // We don't have the sender account so we can't do any balance tracking.
                     // Remove all transactions from this sender.
                     for hash in &sender_state.txns {
+                        mempool_state.pending_releases.remove(hash);
                         mempool_state
                             .regular_transactions
                             .delete(hash)
@@ -552,6 +553,19 @@ impl Mempool {
                     }
                     continue;
                 }
+            };
+
+            // A bridge's pending releases are checked from what admitting them found, against its
+            // oracle as read once for all of them.
+            let store = blockchain.state.accounts.data_store(&address);
+            let db_txn =
+                matches!(sender_account, Account::Bridge(_)).then(|| blockchain.read_transaction());
+            let data_store = db_txn.as_ref().map(|db_txn| store.read(db_txn));
+            let bridge = match (&sender_account, &data_store) {
+                (Account::Bridge(bridge), Some(data_store)) => {
+                    Some((bridge, data_store, bridge.oracle(data_store).ok()))
+                }
+                _ => None,
             };
 
             // TODO We should have per sender transactions ordered by fee to try to
@@ -562,9 +576,24 @@ impl Mempool {
                     Some(transaction) => transaction,
                     None => return false,
                 };
-                let still_valid = blockchain
-                    .reserve_balance(&sender_account, tx, &mut sender_state.reserved_balance)
-                    .is_ok();
+                let reserved_balance = &mut sender_state.reserved_balance;
+                let still_valid = match (&bridge, mempool_state.pending_releases.get(tx_hash)) {
+                    (Some((bridge, data_store, oracle)), Some(release)) => {
+                        oracle.as_ref().is_some_and(|oracle| {
+                            bridge
+                                .reserve_pending_release(
+                                    release,
+                                    oracle,
+                                    reserved_balance,
+                                    data_store,
+                                )
+                                .is_ok()
+                        })
+                    }
+                    _ => blockchain
+                        .reserve_balance(&sender_account, tx, reserved_balance)
+                        .is_ok(),
+                };
                 if !still_valid {
                     mempool_state.remove(blockchain, tx_hash, EvictionReason::Invalid);
                 }
@@ -698,7 +727,7 @@ impl Mempool {
             }
 
             // Balance checks are performed within put().
-            state.put(blockchain, tx, TxPriority::Medium).ok();
+            state.put(blockchain, tx, TxPriority::Medium, None).ok();
         }
     }
 

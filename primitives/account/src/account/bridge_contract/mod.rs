@@ -7,12 +7,15 @@ use nimiq_primitives::{
     trie::error::{IncompleteTrie, MerkleRadixTrieError},
 };
 use nimiq_serde::{Deserialize, Serialize};
-use nimiq_transaction::account::bridge_contract::{
-    AnyMerkleProof, BridgeError, ChainConfig, OutgoingTransaction, ParsedBurnData,
-};
 #[cfg(feature = "interaction-traits")]
 use nimiq_transaction::account::bridge_contract::{
     CreationTransactionData, OutgoingBridgeTransactionData,
+};
+use nimiq_transaction::account::{
+    bridge_contract::{
+        AnyMerkleProof, BridgeError, ChainConfig, OutgoingTransaction, ParsedBurnData,
+    },
+    htlc_contract::AnyHash,
 };
 #[cfg(feature = "interaction-traits")]
 use nimiq_transaction::{inherent::Inherent, HashType, Transaction};
@@ -105,11 +108,13 @@ impl BridgeContract {
     /// is appended, and each later write to the slot adds one more node. A proof never expires:
     /// `max_proof_depth` bounds only part 1, because parts 2 and 3 have exactly
     /// `1 + slot_rewrites_since(i)` nodes, a number the oracle fixes.
+    ///
+    /// Returns the slot's value, which the proof ends in.
     pub fn verify_burn_proof(
         &self,
         oracle: &OracleContract,
         burn_proof: &OutgoingTransaction,
-    ) -> Result<(), BurnProofError> {
+    ) -> Result<AnyHash, BurnProofError> {
         match burn_proof.merkle_proof {
             AnyMerkleProof::Blake2bPath(_)
             | AnyMerkleProof::Sha256Path(_)
@@ -151,7 +156,7 @@ impl BridgeContract {
             return Err(BurnProofError::SlotMismatch(index));
         }
 
-        Ok(())
+        Ok(root)
     }
 
     /// Checks that `burn`, a record parsed by the validation program, may be released by this
@@ -289,13 +294,111 @@ impl BridgeContract {
             })
     }
 
+    /// The bridge's oracle as `data_store`'s state holds it. Pending releases are checked against
+    /// it with [`Self::reserve_pending_release`], so that one read serves all of them.
+    pub fn oracle(&self, data_store: &DataStoreRead) -> Result<OracleContract, AccountError> {
+        self.read_oracle(data_store)
+    }
+
+    /// Checks `transaction`, a release from this bridge, against the current state as a block
+    /// would apply it, signature aside, and reserves what it pays out. Returns what checking it
+    /// again while it is pending needs.
+    pub fn reserve_release(
+        &self,
+        transaction: &Transaction,
+        reserved_balance: &mut ReservedBalance,
+        data_store: &DataStoreRead,
+    ) -> Result<PendingRelease, AccountError> {
+        let release = OutgoingBridgeTransactionData::parse(transaction)
+            .map_err(AccountError::InvalidTransaction)?;
+        let pending = self.check_release(transaction, &release, data_store)?;
+        self.reserve(&pending, reserved_balance)?;
+        Ok(pending)
+    }
+
+    /// Checks `release`, which passed [`Self::reserve_release`], against the current state and
+    /// reserves what it pays out. Its record, path and signature cannot change while it is pending,
+    /// so neither the program nor the path runs again: only what the state can change is checked,
+    /// namely the target's next nonce, the value of the slot its path ends in, in `oracle`, and
+    /// the bridge's balance.
+    pub fn reserve_pending_release(
+        &self,
+        release: &PendingRelease,
+        oracle: &OracleContract,
+        reserved_balance: &mut ReservedBalance,
+        data_store: &DataStoreRead,
+    ) -> Result<(), AccountError> {
+        self.check_nonce(&release.target, release.nonce, data_store)?;
+        if oracle.get_hash_at_index(release.oracle_state_index) != Some(&release.slot_value) {
+            log::debug!(
+                index = release.oracle_state_index,
+                "The oracle slot of a pending release has changed"
+            );
+            return Err(AccountError::InvalidTransaction(
+                TransactionError::InvalidProof,
+            ));
+        }
+        self.reserve(release, reserved_balance)
+    }
+
+    /// Reserves what `release` pays out.
+    fn reserve(
+        &self,
+        release: &PendingRelease,
+        reserved_balance: &mut ReservedBalance,
+    ) -> Result<(), AccountError> {
+        // A target can only release its next nonce, so the mempool holds one release per target:
+        // the target's bucket fits the amount of one burn, as a staker's fits its retired balance.
+        reserved_balance.reserve_for(&release.target, release.amount, release.amount)?;
+
+        // All pending releases together cannot take more than the bridge holds.
+        reserved_balance
+            .reserve(self.balance, release.amount)
+            .inspect_err(|_| reserved_balance.release_for(&release.target, release.amount))
+    }
+
+    /// Fails unless `nonce` is the next nonce of `target`.
+    fn check_nonce(
+        &self,
+        target: &Address,
+        nonce: u64,
+        state: &impl ReleaseState,
+    ) -> Result<(), AccountError> {
+        let last_nonce = state.last_nonce(target)?;
+        if last_nonce.checked_add(1) != Some(nonce) {
+            log::debug!(
+                parsed_nonce = nonce,
+                last_nonce,
+                "Invalid nonce: expected sequential nonce"
+            );
+            return Err(AccountError::InvalidTransaction(
+                TransactionError::InvalidData,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The bridge's oracle, which must exist.
+    fn read_oracle(&self, state: &impl ReleaseState) -> Result<OracleContract, AccountError> {
+        match state.account(&self.oracle_address)? {
+            Some(Account::Oracle(oracle)) => Ok(oracle),
+            _ => {
+                log::debug!(
+                    oracle_address = %self.oracle_address,
+                    "Oracle contract not found or invalid",
+                );
+                Err(AccountError::InvalidForSender)
+            }
+        }
+    }
+
     /// Parses `transaction` as a release and checks it against the current state, signature
-    /// included. Returns the burn it pays out.
+    /// included. Returns what it pays out.
     fn verify_release(
         &self,
         transaction: &Transaction,
         state: &impl ReleaseState,
-    ) -> Result<ParsedBurnData, AccountError> {
+    ) -> Result<PendingRelease, AccountError> {
         let release = OutgoingBridgeTransactionData::parse(transaction)
             .map_err(AccountError::InvalidTransaction)?;
         release
@@ -305,7 +408,7 @@ impl BridgeContract {
     }
 
     /// Checks `transaction`, a release carrying `release`, against the current state and returns
-    /// the burn it pays out. These are all of the bridge's checks on a release except that the
+    /// what it pays out. These are all of the bridge's checks on a release except that the
     /// signature is valid, which does not depend on the state: `Transaction::verify` checks it
     /// before the mempool admits a transaction and before a block is applied.
     fn check_release(
@@ -313,7 +416,7 @@ impl BridgeContract {
         transaction: &Transaction,
         release: &OutgoingBridgeTransactionData,
         state: &impl ReleaseState,
-    ) -> Result<ParsedBurnData, AccountError> {
+    ) -> Result<PendingRelease, AccountError> {
         let burn = self.parse_burn(release)?;
 
         // Only the target can release its burn, since the release consumes the target's nonce.
@@ -361,32 +464,14 @@ impl BridgeContract {
             })?;
 
         // Check nonce for replay protection
-        let last_nonce = state.last_nonce(&burn.target_address)?;
-        if last_nonce.checked_add(1) != Some(burn.target_nonce) {
-            log::debug!(
-                parsed_nonce = burn.target_nonce,
-                last_nonce,
-                "Invalid nonce: expected sequential nonce"
-            );
-            return Err(AccountError::InvalidTransaction(
-                TransactionError::InvalidData,
-            ));
-        }
+        self.check_nonce(&burn.target_address, burn.target_nonce, state)?;
 
-        let oracle = match state.account(&self.oracle_address)? {
-            Some(Account::Oracle(oracle)) => oracle,
-            _ => {
-                log::debug!(
-                    oracle_address = %self.oracle_address,
-                    "Oracle contract not found or invalid",
-                );
-                return Err(AccountError::InvalidForSender);
-            }
-        };
+        let oracle = self.read_oracle(state)?;
 
         // The proof must end in the current value of the oracle slot that the relayer's root was
         // written to.
-        self.verify_burn_proof(&oracle, &release.burn_proof)
+        let slot_value = self
+            .verify_burn_proof(&oracle, &release.burn_proof)
             .map_err(|error| {
                 log::debug!(%error, "Invalid burn proof");
                 match error {
@@ -409,7 +494,34 @@ impl BridgeContract {
             });
         }
 
-        Ok(burn)
+        Ok(PendingRelease {
+            target: burn.target_address,
+            nonce: burn.target_nonce,
+            amount: burn.amount,
+            oracle_state_index: release.burn_proof.oracle_state_index,
+            slot_value,
+        })
+    }
+}
+
+/// What checking a release found that cannot change while the release is pending: the burn it
+/// pays out, parsed by the bridge's program, and the oracle slot value its path ends in.
+#[cfg(feature = "interaction-traits")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRelease {
+    target: Address,
+    nonce: u64,
+    amount: Coin,
+    oracle_state_index: u64,
+    slot_value: AnyHash,
+}
+
+#[cfg(feature = "interaction-traits")]
+impl PendingRelease {
+    /// Gives back what reserving this release took from `reserved_balance`.
+    pub fn release_balance(&self, reserved_balance: &mut ReservedBalance) {
+        reserved_balance.release_for(&self.target, self.amount);
+        reserved_balance.release(self.amount);
     }
 }
 
@@ -581,17 +693,17 @@ impl AccountTransactionInteraction for BridgeContract {
         mut data_store: DataStoreWrite,
         tx_logger: &mut TransactionLog,
     ) -> Result<Option<AccountReceipt>, AccountError> {
-        let parsed_burn = self.verify_release(transaction, &data_store)?;
+        let release = self.verify_release(transaction, &data_store)?;
 
         // Decrement bridge balance by the whole burned amount, `value + fee`
-        self.balance = self.balance.safe_sub(parsed_burn.amount)?;
+        self.balance = self.balance.safe_sub(release.amount)?;
 
         // Update processed nonces in the accounts tree
         let mut store = BridgeContractStoreWrite::new(&mut data_store);
         store.put_nonce(
-            &parsed_burn.target_address,
+            &release.target,
             BridgeNonce {
-                nonce: parsed_burn.target_nonce,
+                nonce: release.nonce,
             },
         );
 
@@ -602,15 +714,15 @@ impl AccountTransactionInteraction for BridgeContract {
         tx_logger.push_log(Log::pay_fee_log(transaction));
         tx_logger.push_log(Log::BridgeOutgoing {
             contract_address: transaction.sender.clone(),
-            recipient: parsed_burn.target_address.clone(),
+            recipient: release.target.clone(),
             value: transaction.value,
         });
 
         // Create receipt for revert
         let receipt = ProcessOutgoingReceipt {
-            target_address: parsed_burn.target_address,
-            nonce: parsed_burn.target_nonce,
-            amount: parsed_burn.amount,
+            target_address: release.target,
+            nonce: release.nonce,
+            amount: release.amount,
         };
 
         Ok(Some(receipt.into()))
@@ -700,21 +812,11 @@ impl AccountTransactionInteraction for BridgeContract {
         data_store: DataStoreRead,
     ) -> Result<(), AccountError> {
         // A failing release makes its block invalid, so the mempool admits a release only if it
-        // succeeds against the current state. The mempool calls this again for every pending
-        // release after each block, which evicts a release once its nonce is used or its oracle
-        // slot is overwritten. The signature was verified when the release entered the mempool.
-        let release = OutgoingBridgeTransactionData::parse(transaction)
-            .map_err(AccountError::InvalidTransaction)?;
-        let burn = self.check_release(transaction, &release, &data_store)?;
-
-        // A target can only release its next nonce, so the mempool holds one release per target:
-        // the target's bucket fits the amount of one burn, as a staker's fits its retired balance.
-        reserved_balance.reserve_for(&burn.target_address, burn.amount, burn.amount)?;
-
-        // All pending releases together cannot take more than the bridge holds.
-        reserved_balance
-            .reserve(self.balance, burn.amount)
-            .inspect_err(|_| reserved_balance.release_for(&burn.target_address, burn.amount))
+        // succeeds against the current state. The mempool keeps what this finds and checks a
+        // pending release again after each block with `reserve_pending_release`, which evicts it
+        // once its nonce is used or its oracle slot is overwritten.
+        self.reserve_release(transaction, reserved_balance, &data_store)
+            .map(|_| ())
     }
 
     fn release_balance(
