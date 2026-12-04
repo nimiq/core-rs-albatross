@@ -1,4 +1,5 @@
 use nimiq_keys::Address;
+use nimiq_primitives::policy::Policy;
 use nimiq_serde::{Deserialize, Serialize};
 
 use super::core::{
@@ -62,10 +63,21 @@ impl CreationTransactionData {
                 return Err(TransactionError::InvalidData);
             }
         }
+        // Every release runs the program, and the program never changes, so its length is capped
+        // here.
+        let operations = &self.chain_config.validation_program.operations;
+        if operations.len() > Policy::MAX_BRIDGE_PROGRAM_OPERATIONS {
+            warn!(
+                "Invalid creation data: the validation program has {} operations, more than {}",
+                operations.len(),
+                Policy::MAX_BRIDGE_PROGRAM_OPERATIONS
+            );
+            return Err(TransactionError::InvalidData);
+        }
         // Reject programs that can never complete a release. Such a bridge would accept deposits
         // and fail every withdrawal, locking user funds permanently, so the screen belongs at
         // creation time where it is still recoverable.
-        for op in &self.chain_config.validation_program.operations {
+        for op in operations {
             match op {
                 // Assert and PushExpected* require a ValidationContext (full execution mode) and
                 // cause parse_burn_data → extract_only to always fail.

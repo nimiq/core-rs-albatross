@@ -84,6 +84,9 @@ impl Policy {
     pub const MAX_MERKLE_PATH_SIZE: usize = 1029;
     /// Maximum size for the total web auth fields.
     pub const MAX_SUPPORTED_WEB_AUTH_SIZE: usize = 512;
+    /// Maximum number of operations in a bridge's validation program. An operation copies at most
+    /// the whole payload, so this bounds the work of every release.
+    pub const MAX_BRIDGE_PROGRAM_OPERATIONS: usize = 64;
 
     /// Number of available validator slots. Note that a single validator may own several validator slots.
     pub const SLOTS: u16 = 512;
