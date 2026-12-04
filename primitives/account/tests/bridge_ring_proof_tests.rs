@@ -318,7 +318,7 @@ impl Ring {
         bridge: &BridgeContract,
         proof: &OutgoingTransaction,
     ) -> Result<(), BurnProofError> {
-        bridge.verify_burn_proof(&self.oracle, proof)
+        bridge.verify_burn_proof(&self.oracle, proof).map(|_| ())
     }
 }
 
