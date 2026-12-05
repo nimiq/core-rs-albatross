@@ -23,6 +23,7 @@ enum TxRemovedReason {
     AlreadyIncludedTx,
     Invalid,
     TooFull,
+    Replaced,
     SenderAccountUnknown,
 }
 
@@ -44,6 +45,7 @@ impl MempoolMetrics {
             EvictionReason::AlreadyIncluded => TxRemovedReason::AlreadyIncludedTx,
             EvictionReason::Invalid => TxRemovedReason::Invalid,
             EvictionReason::TooFull => TxRemovedReason::TooFull,
+            EvictionReason::Replaced => TxRemovedReason::Replaced,
             EvictionReason::SenderAccountUnknown => TxRemovedReason::SenderAccountUnknown,
         };
         self.evicted_tx

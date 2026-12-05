@@ -9,6 +9,7 @@ use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_keys::Address;
 use nimiq_primitives::{
     account::{AccountError, AccountType},
+    coin::Coin,
     trie::error::MerkleRadixTrieError,
 };
 use nimiq_transaction::{account::staking_contract::IncomingStakingTransactionData, Transaction};
@@ -100,7 +101,10 @@ impl MempoolState {
             return Err(VerifyErr::SmallOrderKey);
         }
 
-        if let Some(sender_state) = self.state_by_sender.get(&tx.sender)
+        let replaced = self.replaced_release(tx)?;
+
+        if replaced.is_none()
+            && let Some(sender_state) = self.state_by_sender.get(&tx.sender)
             && sender_state.txns.len() >= self.tx_per_sender_limit
         {
             return Err(VerifyErr::SenderLimitReached);
@@ -124,10 +128,7 @@ impl MempoolState {
 
         // Dry run against the sender's pending reservation, not a fresh one: a funded sender
         // gets one admitted transaction per balance held, and every further one fails here.
-        let mut reserved_balance = match self.state_by_sender.get(&tx.sender) {
-            Some(sender_state) => sender_state.reserved_balance.clone(),
-            None => ReservedBalance::new(tx.sender.clone()),
-        };
+        let mut reserved_balance = self.reservation(tx, replaced.as_ref());
         reserve_tx(blockchain, &sender_account, tx, None, &mut reserved_balance)
             .map_err(reserve_error)
     }
@@ -154,8 +155,12 @@ impl MempoolState {
             return Err(VerifyErr::SmallOrderKey);
         }
 
-        // Reject if this sender already has too many transactions in the mempool.
-        if let Some(sender_state) = self.state_by_sender.get(&tx.sender)
+        let replaced = self.replaced_release(&tx)?;
+
+        // Reject if this sender already has too many transactions in the mempool. A replacement
+        // does not add to them.
+        if replaced.is_none()
+            && let Some(sender_state) = self.state_by_sender.get(&tx.sender)
             && sender_state.txns.len() >= self.tx_per_sender_limit
         {
             return Err(VerifyErr::SenderLimitReached);
@@ -175,6 +180,21 @@ impl MempoolState {
             .ok_or(VerifyErr::NoConsensus)?;
 
         let checked_release = checked_release.as_ref();
+
+        // A replacement must pass in place of the release it replaces before that one is evicted.
+        if let Some(pending_hash) = &replaced {
+            let mut reserved_balance = self.reservation(&tx, Some(pending_hash));
+            reserve_tx(
+                blockchain,
+                &sender_account,
+                &tx,
+                checked_release,
+                &mut reserved_balance,
+            )
+            .map_err(reserve_error)?;
+            self.remove(blockchain, pending_hash, EvictionReason::Replaced);
+        }
+
         let release = if let Some(sender_state) = self.state_by_sender.get_mut(&tx.sender) {
             let reserved_balance = &mut sender_state.reserved_balance;
             let release = reserve_tx(
@@ -312,6 +332,51 @@ impl MempoolState {
             .is_some_and(|hash| self.contains(hash))
     }
 
+    /// The pending release that `tx` replaces, if `tx` is a release and its bridge has one pending
+    /// to the same target. Fails if `tx` pays less than [`min_replacement_fee`] of that release.
+    ///
+    /// A target can release only its next nonce, so the mempool holds one release per target. A
+    /// later release to the target, of the same burn at another fee or of another burn with the
+    /// same nonce, can take its place only by paying more.
+    fn replaced_release(&self, tx: &Transaction) -> Result<Option<Blake2bHash>, VerifyErr> {
+        // A transaction with a bridge as its sender type enters the mempool only if its sender is
+        // a bridge, and then only as a release, which pays out to the target that signed it.
+        if tx.sender_type != AccountType::Bridge {
+            return Ok(None);
+        }
+        let Some(sender_state) = self.state_by_sender.get(&tx.sender) else {
+            return Ok(None);
+        };
+        let Some((pending_hash, pending)) = sender_state
+            .txns
+            .iter()
+            .filter_map(|hash| Some((hash, self.get(hash)?)))
+            .find(|(_, pending)| pending.recipient == tx.recipient)
+        else {
+            return Ok(None);
+        };
+
+        let needed = min_replacement_fee(pending.fee);
+        if tx.fee < needed {
+            return Err(VerifyErr::FeeTooLowToReplace { needed });
+        }
+        Ok(Some(pending_hash.clone()))
+    }
+
+    /// What `tx`'s sender has reserved for its pending transactions, without the release
+    /// `replaced`, which `tx` would take the place of.
+    fn reservation(&self, tx: &Transaction, replaced: Option<&Blake2bHash>) -> ReservedBalance {
+        let Some(sender_state) = self.state_by_sender.get(&tx.sender) else {
+            return ReservedBalance::new(tx.sender.clone());
+        };
+        let mut reserved_balance = sender_state.reserved_balance.clone();
+        // Every pending release has what admitting it found.
+        if let Some(release) = replaced.and_then(|hash| self.pending_releases.get(hash)) {
+            release.release_balance(&mut reserved_balance);
+        }
+        reserved_balance
+    }
+
     /// Retrieves all expired transaction hashes from both the `regular_transactions` and `control_transactions` vectors
     pub fn get_expired_txns(&mut self, block_number: u32) -> Vec<Blake2bHash> {
         let mut expired_txns = self.control_transactions.get_expired_txns(block_number);
@@ -360,6 +425,14 @@ fn reserve_error(error: AccountError) -> VerifyErr {
     }
 }
 
+/// The least fee at which a release replaces a pending release to the same target that pays `fee`:
+/// a tenth more, rounded up, and at least one luna more. The fee comes out of the burned amount,
+/// so a target can replace its release a few hundred times at most, even for the whole supply.
+fn min_replacement_fee(fee: Coin) -> Coin {
+    let bump = u64::from(fee).div_ceil(10).max(1);
+    fee.saturating_add(Coin::from_u64_unchecked(bump))
+}
+
 #[derive(Clone)]
 pub(crate) enum EvictionReason {
     BlockBuilding,
@@ -367,6 +440,8 @@ pub(crate) enum EvictionReason {
     AlreadyIncluded,
     Invalid,
     TooFull,
+    /// Replaced by a release to the same target that pays more.
+    Replaced,
     /// Dropped together with another transaction of the same sender, because the sender's
     /// account is not known (the accounts trie is incomplete), so its balance can't be tracked.
     /// Only used to count such removals.

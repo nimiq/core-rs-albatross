@@ -5,6 +5,7 @@ use nimiq_blockchain_interface::AbstractBlockchain;
 use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_primitives::{
     account::{AccountError, AccountType},
+    coin::Coin,
     networks::NetworkId,
     transaction::TransactionError,
 };
@@ -52,6 +53,10 @@ pub enum VerifyErr {
     VotingKeyUpdatePending,
     #[error("A proof of knowledge from this key already failed in the current block")]
     ProofOfKnowledgeLimitReached,
+    #[error(
+        "A release to the same target is pending; replacing it needs a fee of at least {needed} NIM"
+    )]
+    FeeTooLowToReplace { needed: Coin },
 }
 
 /// Verifies a transaction and adds it to the mempool.
