@@ -18,6 +18,7 @@ use nimiq_primitives::{
     },
     TreeProof,
 };
+use nimiq_serde::Serialize;
 use nimiq_transaction::{inherent::Inherent, ExecutedTransaction, Transaction, TransactionFlags};
 use nimiq_trie::{trie::MerkleRadixTrie, WriteTransactionProxy};
 
@@ -862,6 +863,25 @@ impl Accounts {
                 self.tree
                     .get_chunk_with_proof(&self.env.read_transaction(), start_key.., limit)
             }
+        }
+    }
+
+    /// Like `get_chunk`, but with fewer items if the chunk would take more than `max_bytes`
+    /// serialized, so that it fits a network response whatever its leaves hold. A chunk of a
+    /// single item is returned whatever its size.
+    pub fn get_chunk_within(
+        &self,
+        start_key: KeyNibbles,
+        mut limit: usize,
+        max_bytes: usize,
+        txn_option: Option<&DBTransaction>,
+    ) -> TrieChunk {
+        loop {
+            let chunk = self.get_chunk(start_key.clone(), limit, txn_option);
+            if limit <= 1 || chunk.serialized_size() <= max_bytes {
+                return chunk;
+            }
+            limit /= 2;
         }
     }
 
