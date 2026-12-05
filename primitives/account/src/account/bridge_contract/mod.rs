@@ -349,6 +349,8 @@ impl BridgeContract {
     ) -> Result<(), AccountError> {
         // A target can only release its next nonce, so the mempool holds one release per target:
         // the target's bucket fits the amount of one burn, as a staker's fits its retired balance.
+        // Another release to the target fits only once the mempool has evicted the pending one,
+        // which it does for a release that pays enough more to replace it.
         reserved_balance.reserve_for(&release.target, release.amount, release.amount)?;
 
         // All pending releases together cannot take more than the bridge holds.
