@@ -778,30 +778,4 @@ pub trait ConsensusInterface {
         fee: Coin,
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<Blake2bHash, (), Self::Error>;
-
-    /// Returns a serialized transaction that withdraws the deposit of an oracle contract to
-    /// `recipient`, which deletes the contract. The transaction is signed by `owner_wallet`.
-    /// Note that in order for this transaction to be accepted, `value` must equal the full balance
-    /// of the contract, so `fee` must currently be zero.
-    async fn create_delete_oracle_transaction(
-        &self,
-        owner_wallet: Address,
-        oracle_address: Address,
-        recipient: Address,
-        value: Coin,
-        fee: Coin,
-        validity_start_height: ValidityStartHeight,
-    ) -> RPCResult<String, (), Self::Error>;
-
-    /// Sends a transaction that withdraws the deposit of an oracle contract to the network. See
-    /// `create_delete_oracle_transaction` for the parameters.
-    async fn send_delete_oracle_transaction(
-        &self,
-        owner_wallet: Address,
-        oracle_address: Address,
-        recipient: Address,
-        value: Coin,
-        fee: Coin,
-        validity_start_height: ValidityStartHeight,
-    ) -> RPCResult<Blake2bHash, (), Self::Error>;
 }

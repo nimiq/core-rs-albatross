@@ -44,4 +44,17 @@ pub trait OracleInterface {
         contract_address: Address,
         index: u64,
     ) -> RPCResult<AnyHash, (), Self::Error>;
+
+    /// Returns the current values of `count` ring-buffer slots from slot `start` on, in slot order.
+    /// A slot that was never written holds the zero hash. At most `MAX_ORACLE_SLOTS_PER_CALL`
+    /// slots, and only slots below `window_size`.
+    async fn get_slots(
+        &self,
+        contract_address: Address,
+        start: u16,
+        count: u16,
+    ) -> RPCResult<Vec<AnyHash>, (), Self::Error>;
 }
+
+/// The most slots one `get_slots` call returns.
+pub const MAX_ORACLE_SLOTS_PER_CALL: u16 = 1000;

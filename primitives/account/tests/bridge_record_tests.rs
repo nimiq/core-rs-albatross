@@ -21,7 +21,7 @@ use nimiq_primitives::{
 };
 use nimiq_serde::Serialize;
 use nimiq_test_log::test;
-use nimiq_test_utils::accounts_revert::TestCommitRevert;
+use nimiq_test_utils::{accounts_revert::TestCommitRevert, bridge::put_oracle_slots};
 use nimiq_transaction::{
     account::{
         bridge_contract::OutgoingBridgeTransactionData,
@@ -143,18 +143,23 @@ fn bridge() -> BridgeContract {
     }
 }
 
+/// An oracle and its slot 0, the only one written.
+struct RootOracle {
+    contract: OracleContract,
+    slot_0: AnyHash,
+}
+
 /// An oracle that has written `root` at index 0, into slot 0's zero hash.
-fn oracle_with_root(root: &AnyHash) -> OracleContract {
-    let hash_count = 4;
-    let mut hashes = vec![zero(); hash_count];
-    hashes[0] = zero().digest(root);
-    OracleContract {
-        owner: Address::from([0x02u8; 20]),
-        balance: Coin::from_u64_unchecked(1_000),
-        hash_count: hash_count as u16,
-        hash_algorithm: HashType::Blake2b,
-        hashes,
-        latest_index: Some(0),
+fn oracle_with_root(root: &AnyHash) -> RootOracle {
+    RootOracle {
+        contract: OracleContract {
+            owner: Address::from([0x02u8; 20]),
+            balance: Coin::from_u64_unchecked(1_000),
+            hash_count: 4,
+            hash_algorithm: HashType::Blake2b,
+            latest_index: Some(0),
+        },
+        slot_0: zero().digest(root),
     }
 }
 
@@ -212,12 +217,14 @@ fn release_from(
 }
 
 /// Two fresh bridges with the same oracle, `oracle`, and the same source contract.
-fn accounts(oracle: &OracleContract) -> TestCommitRevert {
-    TestCommitRevert::with_initial_state(&[
-        (oracle_addr(), Account::Oracle(oracle.clone())),
+fn accounts(oracle: &RootOracle) -> TestCommitRevert {
+    let test = TestCommitRevert::with_initial_state(&[
+        (oracle_addr(), Account::Oracle(oracle.contract.clone())),
         (bridge_addr(), Account::Bridge(bridge())),
         (second_bridge_addr(), Account::Bridge(bridge())),
-    ])
+    ]);
+    put_oracle_slots(&test, &oracle_addr(), std::slice::from_ref(&oracle.slot_0));
+    test
 }
 
 fn block_state() -> BlockState {
@@ -226,7 +233,7 @@ fn block_state() -> BlockState {
 
 /// Commits `tx` in a block against the fresh bridges of `accounts(oracle)`, checks that it
 /// succeeded, and that reverting the block restores the accounts.
-fn assert_released(oracle: &OracleContract, tx: &Transaction) {
+fn assert_released(oracle: &RootOracle, tx: &Transaction) {
     let receipts = accounts(oracle)
         .commit_and_test(
             std::slice::from_ref(tx),
@@ -243,7 +250,7 @@ fn assert_released(oracle: &OracleContract, tx: &Transaction) {
 
 /// The error the bridge sending `tx` rejects it with, against the fresh bridges of
 /// `accounts(oracle)`. A failing release makes its block invalid, for the same reason.
-fn rejection(oracle: &OracleContract, tx: &Transaction) -> AccountError {
+fn rejection(oracle: &RootOracle, tx: &Transaction) -> AccountError {
     // In a block first, so that a release that is paid out fails here rather than in the
     // harness's revert check below, which cannot revert a successful release.
     let block_error = match accounts(oracle).commit_and_test(

@@ -1,4 +1,5 @@
 use nimiq_keys::Address;
+use nimiq_primitives::policy::Policy;
 use nimiq_transaction::account::{
     htlc_contract::HashType, oracle_contract::CreationTransactionData as OracleCreationData,
 };
@@ -13,7 +14,7 @@ pub enum OracleRecipientBuilderError {
     NoOwner,
     #[error("The hash count is missing.")]
     NoHashCount,
-    #[error("The hash count must be greater than zero.")]
+    #[error("The hash count must be from 1 to {}.", Policy::ORACLE_MAX_HASH_COUNT)]
     InvalidHashCount,
     #[error("The hash algorithm is missing.")]
     NoHashAlgorithm,
@@ -65,7 +66,7 @@ impl OracleRecipientBuilder {
             .hash_count
             .ok_or(OracleRecipientBuilderError::NoHashCount)?;
 
-        if hash_count == 0 {
+        if hash_count == 0 || hash_count > Policy::ORACLE_MAX_HASH_COUNT {
             return Err(OracleRecipientBuilderError::InvalidHashCount);
         }
 

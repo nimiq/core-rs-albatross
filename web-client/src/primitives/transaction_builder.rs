@@ -558,15 +558,16 @@ impl TransactionBuilder {
         Ok(Transaction::from(tx))
     }
 
-    /// Creates a new oracle contract owned by `owner` that stores up to `hash_count` hashes, and
-    /// transfers `value` amount of luna (NIM's smallest unit) from the sender to it as its deposit.
-    /// Every hash it stores uses `hash_algorithm`, one of `blake2b`, `sha256`, `sha512` or
-    /// `keccak256`, which cannot be changed later.
+    /// Creates a new oracle contract owned by `owner` with a ring buffer of `hash_count` slots, at
+    /// most 500, and transfers `value` amount of luna (NIM's smallest unit) from the sender to it as
+    /// its deposit. The deposit must be at least 1,000 NIM per slot, and it stays locked for good:
+    /// an oracle can't be deleted. Every hash it stores uses `hash_algorithm`, one of `blake2b`,
+    /// `sha256`, `sha512` or `keccak256`, which cannot be changed later.
     ///
     /// The returned transaction is not yet signed. You can sign it e.g. with `tx.sign(keyPair)`.
     ///
-    /// Throws when `hash_count` is zero, the hash algorithm is unknown, the numbers given for value
-    /// and fee do not fit within a u64 or the networkId is unknown.
+    /// Throws when `hash_count` is zero or above 500, the hash algorithm is unknown, the numbers
+    /// given for value and fee do not fit within a u64 or the networkId is unknown.
     #[wasm_bindgen(js_name = newCreateOracle)]
     pub fn new_create_oracle(
         sender: &Address,
@@ -660,36 +661,6 @@ impl TransactionBuilder {
             ))
             .with_value(Coin::ZERO)
             .with_fee(Coin::try_from(fee.unwrap_or(0))?)
-            .with_validity_start_height(validity_start_height)
-            .with_network_id(to_network_id(network_id)?);
-
-        let proof_builder = builder.generate()?;
-        let tx = proof_builder.preliminary_transaction().to_owned();
-        Ok(Transaction::from(tx))
-    }
-
-    /// Withdraws the deposit of an oracle contract to `recipient`, which deletes the contract.
-    /// `value` must equal the full balance of the contract. The contract does not accept a fee on
-    /// this transaction, so none is set.
-    ///
-    /// The returned transaction is not yet signed. Sign it with the key pair of the oracle owner,
-    /// e.g. with `tx.sign(ownerKeyPair)`.
-    ///
-    /// Throws when the number given for value does not fit within a u64 or the networkId is unknown.
-    #[wasm_bindgen(js_name = newDeleteOracle)]
-    pub fn new_delete_oracle(
-        oracle: &Address,
-        recipient: &Address,
-        value: u64,
-        validity_start_height: u32,
-        network_id: u8,
-    ) -> Result<Transaction, JsError> {
-        let mut builder = nimiq_transaction_builder::TransactionBuilder::new();
-        builder
-            .with_sender(Sender::new_oracle(oracle.native_cloned()))
-            .with_recipient(Recipient::new_basic(recipient.native_cloned()))
-            .with_value(Coin::try_from(value)?)
-            .with_fee(Coin::ZERO)
             .with_validity_start_height(validity_start_height)
             .with_network_id(to_network_id(network_id)?);
 

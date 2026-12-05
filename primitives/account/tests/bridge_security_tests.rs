@@ -14,7 +14,7 @@ use nimiq_primitives::{
 };
 use nimiq_serde::Serialize;
 use nimiq_test_log::test;
-use nimiq_test_utils::accounts_revert::TestCommitRevert;
+use nimiq_test_utils::{accounts_revert::TestCommitRevert, bridge::put_oracle_slots};
 use nimiq_transaction::{
     account::{
         bridge_contract::OutgoingBridgeTransactionData,
@@ -121,9 +121,9 @@ fn blake2b_hash(data: &[u8]) -> AnyHash {
 /// Build the oracle contract with exactly two state-hashes, one per slot, so that both
 /// nonce=1 and nonce=2 outgoing transactions can be verified.
 ///
-/// oracle.hashes[0] = zero.digest(leaf_hash_1)
-/// oracle.hashes[1] = zero.digest(leaf_hash_2)
-fn make_oracle_for_two_txs() -> (OracleContract, AnyHash, AnyHash) {
+/// slot 0 = zero.digest(leaf_hash_1)
+/// slot 1 = zero.digest(leaf_hash_2)
+fn make_oracle_for_two_txs() -> (OracleContract, Vec<AnyHash>) {
     let burn_data_1 = make_burn_data(1);
     let burn_data_2 = make_burn_data(2);
 
@@ -135,21 +135,15 @@ fn make_oracle_for_two_txs() -> (OracleContract, AnyHash, AnyHash) {
     let oracle_hash_0 = zero_hash.digest(&leaf_hash_1);
     let oracle_hash_1 = zero_hash.digest(&leaf_hash_2);
 
-    let hash_count: u16 = 10;
-    let mut hashes = vec![zero_hash; hash_count as usize];
-    hashes[0] = oracle_hash_0;
-    hashes[1] = oracle_hash_1;
-
     let oracle = OracleContract {
         owner: Address::from([0x0Eu8; 20]),
         balance: Coin::from_u64_unchecked(1_000),
-        hash_count,
+        hash_count: 10,
         hash_algorithm: HashType::Blake2b,
-        hashes,
         latest_index: Some(1),
     };
 
-    (oracle, leaf_hash_1, leaf_hash_2)
+    (oracle, vec![oracle_hash_0, oracle_hash_1])
 }
 
 /// Construct a signed outgoing bridge transaction.
@@ -259,7 +253,7 @@ fn test_nonce_revert_opens_replay_attack() {
     let oracle_address = Address::from([0x0Eu8; 20]);
     let bridge_address = Address::from([0x0Bu8; 20]);
 
-    let (oracle, _, _) = make_oracle_for_two_txs();
+    let (oracle, slots) = make_oracle_for_two_txs();
     let chain_config = make_chain_config(standard_validation_program());
 
     let bridge = BridgeContract {
@@ -275,6 +269,7 @@ fn test_nonce_revert_opens_replay_attack() {
         (oracle_address.clone(), Account::Oracle(oracle)),
         (bridge_address.clone(), Account::Bridge(bridge)),
     ]);
+    put_oracle_slots(&test, &oracle_address, &slots);
 
     let block_state = BlockState::new(1, 1, Policy::max_supported_version());
 

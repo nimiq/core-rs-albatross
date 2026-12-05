@@ -16,7 +16,7 @@ pub use crate::{
         basic_account::BasicAccount,
         bridge_contract::{BridgeContract, BurnProofError, BurnRecordError},
         htlc_contract::HashedTimeLockedContract,
-        oracle_contract::OracleContract,
+        oracle_contract::{OracleContract, OracleContractStore},
         staking_contract::*,
         vesting_contract::VestingContract,
         Account,

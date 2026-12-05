@@ -173,7 +173,7 @@ fn it_flags_a_small_order_oracle_sender_proof() {
     let key_pair = KeyPair::generate(&mut test_rng(false));
     let mut tx = transaction(AccountType::Oracle, None);
 
-    // The oracle owner withdraws with a plain signature proof.
+    // A transaction from an oracle, which verification refuses, carries a plain signature proof.
     tx.proof = small_order_proof().serialize_to_vec();
     assert!(tx.uses_small_order_key());
 

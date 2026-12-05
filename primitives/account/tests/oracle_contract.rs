@@ -2,9 +2,10 @@ use std::convert::TryInto;
 
 use nimiq_account::{
     Account, AccountPruningInteraction, AccountReceipt, AccountTransactionInteraction,
-    BasicAccount, BlockState, Log, OracleContract, ReservedBalance, TransactionLog,
+    BasicAccount, BlockState, DataStoreReadOps, Log, OracleContract, OracleContractStore,
+    ReservedBalance, TransactionLog,
 };
-use nimiq_database::traits::Database;
+use nimiq_database::traits::{Database, WriteTransaction};
 use nimiq_hash::{sha512::Sha512Hasher, Hasher, Keccak256Hasher, Sha256Hasher};
 use nimiq_keys::{Address, KeyPair};
 use nimiq_primitives::{
@@ -16,7 +17,7 @@ use nimiq_primitives::{
 };
 use nimiq_serde::Serialize;
 use nimiq_test_log::test;
-use nimiq_test_utils::{accounts_revert::TestCommitRevert, test_rng};
+use nimiq_test_utils::{accounts_revert::TestCommitRevert, bridge::oracle_slots, test_rng};
 use nimiq_transaction::{
     account::{
         htlc_contract::{AnyHash, AnyHash32, HashType},
@@ -35,7 +36,6 @@ fn init_tree() -> (TestCommitRevert, OracleContract, KeyPair, KeyPair) {
         owner: Address::from(&key_1.public),
         hash_count: 10,
         hash_algorithm: HashType::Blake2b,
-        hashes: Vec::new(),
         latest_index: None,
     };
 
@@ -107,6 +107,55 @@ fn first_writes(values: &[AnyHash]) -> Vec<AnyHash> {
     values
         .iter()
         .map(|value| value.zero_of_same_type().digest(value))
+        .collect()
+}
+
+/// The values of all slots of the oracle at `address`, as committed to the accounts tree.
+fn ring_at(
+    accounts: &TestCommitRevert,
+    address: &Address,
+    oracle: &OracleContract,
+) -> Vec<AnyHash> {
+    oracle_slots(accounts, address, oracle)
+}
+
+/// The values of all slots of the oracle at `Address([1u8; 20])`.
+fn ring(accounts: &TestCommitRevert, oracle: &OracleContract) -> Vec<AnyHash> {
+    ring_at(accounts, &Address([1u8; 20]), oracle)
+}
+
+/// A ten-slot ring that was never written.
+fn zero_ring() -> Vec<AnyHash> {
+    vec![make_hash(0).zero_of_same_type(); 10]
+}
+
+/// The current value of the slot that `index` was written to, if it was written.
+fn entry_at(accounts: &TestCommitRevert, oracle: &OracleContract, index: u64) -> Option<AnyHash> {
+    let slot = oracle.slot_of_index(index)?;
+    Some(ring(accounts, oracle)[slot as usize].clone())
+}
+
+/// The slot values in the order of the indices that last wrote them, oldest first.
+fn chronological(oracle: &OracleContract, ring: &[AnyHash]) -> Vec<AnyHash> {
+    let Some(latest) = oracle.latest_index else {
+        return Vec::new();
+    };
+    (oracle.earliest_index().unwrap()..=latest)
+        .map(|index| ring[oracle.slot_of_index(index).unwrap() as usize].clone())
+        .collect()
+}
+
+/// The slots of the oracle at `Address([1u8; 20])` that have a leaf in its data store.
+fn slots_with_leaves(accounts: &TestCommitRevert, oracle: &OracleContract) -> Vec<u16> {
+    let txn = accounts.env().read_transaction();
+    let data_store = accounts.data_store(&Address([1u8; 20]));
+    let data_store = data_store.read(&txn);
+    (0..oracle.hash_count)
+        .filter(|slot| {
+            data_store
+                .get::<AnyHash>(&OracleContractStore::slot_key(*slot))
+                .is_some()
+        })
         .collect()
 }
 
@@ -233,7 +282,7 @@ fn it_can_create_contract_from_transaction() {
     assert_eq!(contract.owner, Address::from(&key_1.public));
     assert_eq!(contract.hash_count, 5);
     assert_eq!(contract.hash_algorithm, HashType::Keccak256);
-    assert_eq!(contract.hashes.len(), 0);
+    assert_eq!(contract.latest_index, None);
 }
 
 #[test]
@@ -301,21 +350,23 @@ fn it_can_update_contract_with_hashes() {
         .expect("Failed to update contract");
 
     assert_eq!(receipt, None);
-    assert_eq!(
-        oracle_contract.hashes.len(),
-        oracle_contract.hash_count as usize
-    );
     assert_eq!(oracle_contract.latest_index, Some(2));
     // Each value went into a slot of its own, folded onto the slot's zero hash, and the unused
     // slots are still zero.
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &hashes));
+    let slots = ring(&accounts, &oracle_contract);
+    assert_eq!(slots, expected_ring(10, &hashes));
     assert_eq!(
-        oracle_contract.get_hashes_chronological(),
+        chronological(&oracle_contract, &slots),
         first_writes(&hashes)
     );
-    assert!(oracle_contract.hashes[3..]
+    assert!(slots[3..]
         .iter()
         .all(|slot| *slot == make_hash(0).zero_of_same_type()));
+    // Only the written slots have a leaf.
+    assert_eq!(
+        slots_with_leaves(&accounts, &oracle_contract),
+        vec![0, 1, 2]
+    );
 
     assert_eq!(
         tx_logger.logs,
@@ -324,6 +375,24 @@ fn it_can_update_contract_with_hashes() {
             hashes: hashes.clone(),
         }]
     );
+
+    // Reverting the first update removes every slot leaf it wrote.
+    let mut db_txn = accounts.env().write_transaction();
+    let mut txn: nimiq_trie::WriteTransactionProxy = (&mut db_txn).into();
+    let data_store = accounts.data_store(&Address([1u8; 20]));
+    oracle_contract
+        .revert_incoming_transaction(
+            &tx,
+            &block_state,
+            receipt,
+            data_store.write(&mut txn),
+            &mut TransactionLog::empty(),
+        )
+        .expect("Failed to revert the first update");
+    db_txn.commit();
+    assert_eq!(oracle_contract.latest_index, None);
+    assert_eq!(ring(&accounts, &oracle_contract), zero_ring());
+    assert!(slots_with_leaves(&accounts, &oracle_contract).is_empty());
 }
 
 #[test]
@@ -345,7 +414,7 @@ fn it_implements_ring_buffer() {
             true,
         )
         .expect("Failed to add initial hashes");
-    assert_eq!(oracle_contract.hashes.len(), 10);
+    assert_eq!(oracle_contract.latest_index, Some(9));
 
     // Now add 3 more hashes - they go into slots 0-2 again, each folded onto the entry it
     // overwrites.
@@ -365,25 +434,24 @@ fn it_implements_ring_buffer() {
         )
         .expect("Failed to add new hashes");
 
-    // Should still have exactly hash_count hashes
-    assert_eq!(oracle_contract.hashes.len(), 10);
     assert_eq!(oracle_contract.latest_index, Some(12));
     // With ring buffer, after writing indices 0-9, then 10-12:
     // - Slots 0-2 hold H(entry_i || value_{i+10}) for i in 0-2: a Merkle node over the entry
     //   written at index i and the value written at index i + 10
     // - Slots 3-9 still hold the entries written at indices 3-9
     let first_entries = first_writes(&initial_hashes);
+    let slots = ring(&accounts, &oracle_contract);
     for slot in 0..3 {
         assert_eq!(
-            oracle_contract.hashes[slot],
+            slots[slot],
             first_entries[slot].digest(&new_hashes[slot]),
             "slot {slot} must fold the value written at index {} onto its previous entry",
             slot + 10
         );
     }
-    assert_eq!(oracle_contract.hashes[3..], first_entries[3..]);
+    assert_eq!(slots[3..], first_entries[3..]);
     let all_hashes: Vec<AnyHash> = initial_hashes.iter().chain(&new_hashes).cloned().collect();
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &all_hashes));
+    assert_eq!(slots, expected_ring(10, &all_hashes));
 
     // Should have a receipt with the overwritten hashes
     assert!(receipt.is_some());
@@ -401,10 +469,10 @@ fn it_implements_ring_buffer() {
             &mut tx_logger2,
         )
         .expect("Failed to revert");
+    db_txn.commit();
     // Should be back to the original 10 entries
-    assert_eq!(oracle_contract.hashes.len(), 10);
     assert_eq!(oracle_contract.latest_index, Some(9));
-    assert_eq!(oracle_contract.hashes, first_entries);
+    assert_eq!(ring(&accounts, &oracle_contract), first_entries);
 }
 
 /// Revert when an update **straddles** the hash_count boundary: some writes use a slot for the first time
@@ -431,9 +499,11 @@ fn it_reverts_update_straddling_hash_count_boundary() {
             true,
         )
         .expect("Failed to add initial hashes");
-    // Ring buffer is resized to hash_count on first write, so len is 10
-    assert_eq!(oracle_contract.hashes.len(), 10);
     assert_eq!(oracle_contract.latest_index, Some(8));
+    assert_eq!(
+        slots_with_leaves(&accounts, &oracle_contract),
+        (0..9).collect::<Vec<_>>()
+    );
 
     // Add 3 hashes (indices 9, 10, 11): index 9 uses slot 9 for the first time (9 < 10), indices 10 and 11
     // overwrite slots 0 and 1
@@ -450,7 +520,6 @@ fn it_reverts_update_straddling_hash_count_boundary() {
         )
         .expect("Failed to add straddle hashes");
 
-    assert_eq!(oracle_contract.hashes.len(), 10);
     assert_eq!(oracle_contract.latest_index, Some(11));
     assert!(receipt.is_some());
 
@@ -461,7 +530,10 @@ fn it_reverts_update_straddling_hash_count_boundary() {
         .chain(&straddle_hashes)
         .cloned()
         .collect();
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &all_hashes));
+    assert_eq!(
+        ring(&accounts, &oracle_contract),
+        expected_ring(10, &all_hashes)
+    );
 
     // Revert: must restore removed_hashes[0] to pos 0 and removed_hashes[1] to pos 1 (not to pos 9 and 0)
     let mut db_txn = accounts.env().write_transaction();
@@ -476,13 +548,17 @@ fn it_reverts_update_straddling_hash_count_boundary() {
             &mut tx_logger2,
         )
         .expect("Failed to revert");
+    db_txn.commit();
 
-    // Revert does not shrink the ring buffer; slot 9 is back to the zero hash and slots 0-1 to their
-    // previous entries
-    assert_eq!(oracle_contract.hashes.len(), 10);
+    // Slot 9 is back to the zero hash, with no leaf, and slots 0-1 to their previous entries
     assert_eq!(oracle_contract.latest_index, Some(8));
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &initial_hashes));
-    assert_eq!(oracle_contract.hashes[9], make_hash(0).zero_of_same_type());
+    let slots = ring(&accounts, &oracle_contract);
+    assert_eq!(slots, expected_ring(10, &initial_hashes));
+    assert_eq!(slots[9], make_hash(0).zero_of_same_type());
+    assert_eq!(
+        slots_with_leaves(&accounts, &oracle_contract),
+        (0..9).collect::<Vec<_>>()
+    );
 }
 
 /// Revert after the ring buffer has already wrapped multiple times.
@@ -505,9 +581,11 @@ fn it_reverts_update_after_multiple_wraps() {
         );
     }
 
-    assert_eq!(oracle_contract.hashes.len(), 10);
     assert_eq!(oracle_contract.latest_index, Some(20));
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &initial_hashes));
+    assert_eq!(
+        ring(&accounts, &oracle_contract),
+        expected_ring(10, &initial_hashes)
+    );
 
     let wrap_hashes: Vec<AnyHash> = (21..24).map(make_hash).collect();
     let tx2 = make_update_transaction(Address([1u8; 20]), &key_1, wrap_hashes.clone());
@@ -516,14 +594,16 @@ fn it_reverts_update_after_multiple_wraps() {
         let mut db_txn = accounts.env().write_transaction();
         let mut txn: nimiq_trie::WriteTransactionProxy = (&mut db_txn).into();
         let data_store = accounts.data_store(&Address([1u8; 20]));
-        oracle_contract
+        let receipt = oracle_contract
             .commit_incoming_transaction(
                 &tx2,
                 &block_state,
                 data_store.write(&mut txn),
                 &mut tx_logger2,
             )
-            .expect("Failed to add post-wrap hashes")
+            .expect("Failed to add post-wrap hashes");
+        db_txn.commit();
+        receipt
     };
 
     assert_eq!(oracle_contract.latest_index, Some(23));
@@ -531,10 +611,11 @@ fn it_reverts_update_after_multiple_wraps() {
 
     // Slots 1-3 have now been written three times each.
     let all_hashes: Vec<AnyHash> = initial_hashes.iter().chain(&wrap_hashes).cloned().collect();
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &all_hashes));
+    let slots = ring(&accounts, &oracle_contract);
+    assert_eq!(slots, expected_ring(10, &all_hashes));
     let zero = make_hash(0).zero_of_same_type();
     assert_eq!(
-        oracle_contract.hashes[1],
+        slots[1],
         zero.digest(&make_hash(1))
             .digest(&make_hash(11))
             .digest(&make_hash(21)),
@@ -552,10 +633,13 @@ fn it_reverts_update_after_multiple_wraps() {
             &mut tx_logger2,
         )
         .expect("Failed to revert multi-wrap update");
+    db_txn.commit();
 
-    assert_eq!(oracle_contract.hashes.len(), 10);
     assert_eq!(oracle_contract.latest_index, Some(20));
-    assert_eq!(oracle_contract.hashes, expected_ring(10, &initial_hashes));
+    assert_eq!(
+        ring(&accounts, &oracle_contract),
+        expected_ring(10, &initial_hashes)
+    );
 }
 
 /// Regression: an update carrying more hashes than `hash_count` wraps over its own
@@ -576,7 +660,6 @@ fn oracle_rejects_any_update_exceeding_hash_count() {
         owner: Address::from(&key.public),
         hash_count: 3,
         hash_algorithm: HashType::Blake2b,
-        hashes: Vec::new(),
         latest_index: None,
     };
     let accounts = TestCommitRevert::with_initial_state(&[
@@ -613,7 +696,10 @@ fn oracle_rejects_any_update_exceeding_hash_count() {
         "a first update exceeding hash_count must be rejected",
     );
     assert_eq!(oracle.latest_index, None);
-    assert!(oracle.hashes.is_empty());
+    assert_eq!(
+        oracle_slots(&accounts, &contract_addr, &oracle),
+        vec![make_hash(0).zero_of_same_type(); 3]
+    );
 
     // Fill the buffer to capacity (an update of exactly hash_count is allowed),
     // so every position holds real data and the next update is *non-first*.
@@ -716,74 +802,87 @@ fn it_rejects_owner_change_with_invalid_signature() {
     assert_eq!(oracle_contract.owner, Address::from(&key_1.public)); // Owner should not change
 }
 
+/// An oracle sends nothing, not even its full balance with the owner's signature: its deposit
+/// stays locked.
 #[test]
-fn it_can_delete_contract_by_removing_balance() {
+fn it_refuses_to_send_even_its_full_balance() {
     let (accounts, mut oracle_contract, key_1, key_2) = init_tree();
 
     let block_state = BlockState::new(1, 1, Policy::max_supported_version());
 
-    // Create transaction to withdraw full balance
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 1000);
-
-    let mut tx_logger = TransactionLog::empty();
-    let _ = accounts
-        .test_commit_outgoing_transaction(
+    for (signer, value) in [(&key_1, 1000), (&key_1, 500), (&key_2, 1000)] {
+        let tx = make_signed_transaction(signer, Address::from(&key_2.public), value);
+        let result = accounts.test_commit_outgoing_transaction(
             &mut oracle_contract,
             &tx,
             &block_state,
-            &mut tx_logger,
+            &mut TransactionLog::empty(),
             true,
-        )
-        .expect("Failed to commit transaction");
-
-    assert_eq!(oracle_contract.balance, Coin::ZERO);
-
-    // Contract should be prunable
-    assert!(oracle_contract.can_be_pruned());
+        );
+        assert_eq!(result, Err(AccountError::InvalidForSender), "value {value}");
+        assert_eq!(oracle_contract.balance, 1000.try_into().unwrap());
+    }
 }
 
+/// Not even a fee: a block with a transaction from an oracle is invalid.
 #[test]
-fn it_rejects_partial_withdrawal() {
+fn it_refuses_failed_transactions() {
     let (accounts, mut oracle_contract, key_1, key_2) = init_tree();
-
     let block_state = BlockState::new(1, 1, Policy::max_supported_version());
 
-    // Try to withdraw partial balance
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 500);
-
-    let mut tx_logger = TransactionLog::empty();
-    let result = accounts.test_commit_outgoing_transaction(
+    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 1);
+    let result = accounts.test_commit_failed_transaction(
         &mut oracle_contract,
         &tx,
         &block_state,
-        &mut tx_logger,
+        &mut TransactionLog::empty(),
         true,
     );
 
     assert_eq!(result, Err(AccountError::InvalidForSender));
-    assert_eq!(oracle_contract.balance, 1000.try_into().unwrap()); // Balance should not change
+    assert_eq!(oracle_contract.balance, 1000.try_into().unwrap());
 }
 
+/// The mempool refuses a transaction from an oracle.
 #[test]
-fn it_rejects_withdrawal_with_invalid_signature() {
-    let (accounts, mut oracle_contract, _key_1, key_2) = init_tree();
-
+fn it_refuses_to_reserve_balance() {
+    let (accounts, oracle_contract, key_1, key_2) = init_tree();
+    let db_txn = accounts.env().read_transaction();
+    let sender_address = Address([1u8; 20]);
+    let data_store = accounts.data_store(&sender_address);
     let block_state = BlockState::new(1, 1, Policy::max_supported_version());
+    let mut reserved_balance = ReservedBalance::new(sender_address.clone());
 
-    // Create transaction signed by wrong key
-    let tx = make_signed_transaction(&key_2, Address::from(&key_2.public), 1000);
-
-    let mut tx_logger = TransactionLog::empty();
-    let result = accounts.test_commit_outgoing_transaction(
-        &mut oracle_contract,
+    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 500);
+    let result = oracle_contract.reserve_balance(
         &tx,
+        &mut reserved_balance,
         &block_state,
-        &mut tx_logger,
-        true,
+        data_store.read(&db_txn),
     );
 
-    assert_eq!(result, Err(AccountError::InvalidSignature));
-    assert_eq!(oracle_contract.balance, 1000.try_into().unwrap()); // Balance should not change
+    assert_eq!(result, Err(AccountError::InvalidForSender));
+    assert_eq!(reserved_balance.balance(), Coin::ZERO);
+}
+
+/// An oracle is never pruned, whatever its balance or ring.
+#[test]
+fn it_is_never_pruned() {
+    let (accounts, mut oracle_contract, key_1, _key_2) = init_tree();
+    assert!(!oracle_contract.can_be_pruned());
+
+    let block_state = BlockState::new(1, 1, Policy::max_supported_version());
+    apply_update(
+        &accounts,
+        &mut oracle_contract,
+        &key_1,
+        vec![make_hash(1)],
+        &block_state,
+    );
+    assert!(!oracle_contract.can_be_pruned());
+
+    oracle_contract.balance = Coin::ZERO;
+    assert!(!oracle_contract.can_be_pruned());
 }
 
 #[test]
@@ -837,146 +936,12 @@ fn it_can_apply_and_revert_transaction() {
         )
         .expect("Failed to update contract");
 
+    let slots = ring(&accounts, &oracle_contract);
+    assert_eq!(slots, expected_ring(10, &hashes));
     assert_eq!(
-        oracle_contract.hashes.len(),
-        oracle_contract.hash_count as usize
-    );
-    assert_eq!(
-        oracle_contract.get_hashes_chronological(),
+        chronological(&oracle_contract, &slots),
         first_writes(&hashes)
     );
-}
-
-#[test]
-fn reserve_release_balance_works() {
-    let (accounts, oracle_contract, key_1, key_2) = init_tree();
-    let mut db_txn = accounts.env().write_transaction();
-    let sender_address = Address([1u8; 20]);
-    let data_store = accounts.data_store(&sender_address);
-
-    let block_state = BlockState::new(1, 1, Policy::max_supported_version());
-
-    let mut reserved_balance = ReservedBalance::new(sender_address.clone());
-
-    // Reserve balance - need to account for fee too
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 500);
-    let result = oracle_contract.reserve_balance(
-        &tx,
-        &mut reserved_balance,
-        &block_state,
-        data_store.read(&mut db_txn),
-    );
-    // total_value = value + fee = 500 + 0 = 500
-    assert_eq!(reserved_balance.balance(), Coin::from_u64_unchecked(500));
-    assert!(result.is_ok());
-
-    // Reserve more
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 500);
-    let result = oracle_contract.reserve_balance(
-        &tx,
-        &mut reserved_balance,
-        &block_state,
-        data_store.read(&mut db_txn),
-    );
-    assert_eq!(reserved_balance.balance(), Coin::from_u64_unchecked(1000));
-    assert!(result.is_ok());
-
-    // Can't reserve more than balance
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 1);
-    let result = oracle_contract.reserve_balance(
-        &tx,
-        &mut reserved_balance,
-        &block_state,
-        data_store.read(&mut db_txn),
-    );
-    assert_eq!(reserved_balance.balance(), Coin::from_u64_unchecked(1000));
-    assert!(result.is_err());
-
-    // Release and reserve again
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 500);
-    let result =
-        oracle_contract.release_balance(&tx, &mut reserved_balance, data_store.read(&mut db_txn));
-    assert_eq!(reserved_balance.balance(), Coin::from_u64_unchecked(500));
-    assert!(result.is_ok());
-
-    let result = oracle_contract.reserve_balance(
-        &tx,
-        &mut reserved_balance,
-        &block_state,
-        data_store.read(&mut db_txn),
-    );
-    assert_eq!(reserved_balance.balance(), Coin::from_u64_unchecked(1000));
-    assert!(result.is_ok());
-}
-
-#[test]
-fn it_can_be_pruned_when_balance_is_zero() {
-    let (accounts, mut oracle_contract, key_1, key_2) = init_tree();
-
-    // Initially, contract should not be prunable
-    assert!(!oracle_contract.can_be_pruned());
-
-    // Withdraw full balance
-    let block_state = BlockState::new(1, 1, Policy::max_supported_version());
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 1000);
-
-    let mut tx_logger = TransactionLog::empty();
-    let _ = accounts
-        .test_commit_outgoing_transaction(
-            &mut oracle_contract,
-            &tx,
-            &block_state,
-            &mut tx_logger,
-            true,
-        )
-        .expect("Failed to commit transaction");
-
-    assert_eq!(oracle_contract.balance, Coin::ZERO);
-    assert!(oracle_contract.can_be_pruned());
-
-    // Test pruning
-    let pruned_receipt = oracle_contract.prune(
-        accounts
-            .data_store(&Address([1u8; 20]))
-            .read(&mut accounts.env().write_transaction()),
-    );
-    assert!(pruned_receipt.is_some());
-}
-
-#[test]
-fn it_can_restore_from_pruned_receipt() {
-    let (accounts, oracle_contract, _key_1, _key_2) = init_tree();
-
-    // Save contract state before pruning
-    let original_owner = oracle_contract.owner.clone();
-    let original_hash_count = oracle_contract.hash_count;
-    let original_hash_algorithm = oracle_contract.hash_algorithm;
-    let original_hashes = oracle_contract.hashes.clone();
-
-    let mut db_txn = accounts.env().write_transaction();
-    let mut txn: nimiq_trie::WriteTransactionProxy = (&mut db_txn).into();
-    let pruned_receipt =
-        oracle_contract.prune(accounts.data_store(&Address([1u8; 20])).read(&mut txn));
-    assert!(pruned_receipt.is_some());
-
-    // Restore contract
-    let restored_account = Account::restore(
-        AccountType::Oracle,
-        pruned_receipt.as_ref(),
-        accounts.data_store(&Address([1u8; 20])).write(&mut txn),
-    )
-    .expect("Failed to restore contract");
-
-    let restored = match restored_account {
-        Account::Oracle(contract) => contract,
-        _ => panic!("Wrong account type restored"),
-    };
-
-    assert_eq!(restored.balance, Coin::ZERO);
-    assert_eq!(restored.owner, original_owner);
-    assert_eq!(restored.hash_count, original_hash_count);
-    assert_eq!(restored.hash_algorithm, original_hash_algorithm);
-    assert_eq!(restored.hashes, original_hashes);
 }
 
 #[test]
@@ -997,7 +962,10 @@ fn it_rejects_mixing_hash_types() {
         true,
     );
     assert!(result.is_ok(), "Should accept Blake2b hashes");
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 2);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        2
+    );
     assert_eq!(oracle_contract.latest_index, Some(1));
 
     // Try to add Sha256 hashes - should fail
@@ -1018,7 +986,10 @@ fn it_rejects_mixing_hash_types() {
         )),
         "Should reject Sha256 hashes when contract uses Blake2b"
     );
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 2);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        2
+    );
 
     // Try to add Sha512 hashes - should fail
     let sha512_hashes = vec![make_hash_sha512(4)];
@@ -1038,7 +1009,10 @@ fn it_rejects_mixing_hash_types() {
         )),
         "Should reject Sha512 hashes when contract uses Blake2b"
     );
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 2);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        2
+    );
 
     // Try to add Keccak256 hashes - should fail
     let keccak256_hashes = vec![make_hash_keccak256(5)];
@@ -1058,7 +1032,10 @@ fn it_rejects_mixing_hash_types() {
         )),
         "Should reject Keccak256 hashes when contract uses Blake2b"
     );
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 2);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        2
+    );
 
     // Adding more Blake2b hashes should still work
     let more_blake2b_hashes = vec![make_hash_blake2b(6), make_hash_blake2b(7)];
@@ -1072,7 +1049,10 @@ fn it_rejects_mixing_hash_types() {
         true,
     );
     assert!(result.is_ok(), "Should accept more Blake2b hashes");
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 4);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        4
+    );
 }
 
 #[test]
@@ -1085,7 +1065,6 @@ fn it_allows_different_hash_types_in_different_contracts() {
         owner: Address::from(&key_3.public),
         hash_count: 10,
         hash_algorithm: HashType::Sha256,
-        hashes: Vec::new(),
         latest_index: None,
     };
 
@@ -1131,14 +1110,16 @@ fn it_allows_different_hash_types_in_different_contracts() {
     );
     assert!(result.is_ok(), "Contract 2 should accept Sha256 hashes");
 
-    assert_eq!(oracle_contract1.get_hashes_chronological().len(), 1);
+    let entries1 = chronological(&oracle_contract1, &ring(&accounts, &oracle_contract1));
+    let entries2 = chronological(
+        &oracle_contract2_mut,
+        &ring_at(&accounts2, &Address([2u8; 20]), &oracle_contract2_mut),
+    );
+    assert_eq!(entries1.len(), 1);
     assert_eq!(oracle_contract1.latest_index, Some(0));
-    assert_eq!(oracle_contract2_mut.get_hashes_chronological().len(), 1);
+    assert_eq!(entries2.len(), 1);
     assert_eq!(oracle_contract2_mut.latest_index, Some(0));
-    match (
-        &oracle_contract1.get_hashes_chronological()[0],
-        &oracle_contract2_mut.get_hashes_chronological()[0],
-    ) {
+    match (&entries1[0], &entries2[0]) {
         (AnyHash::Blake2b(_), AnyHash::Sha256(_)) => {
             // Correct - different hash types in different contracts
         }
@@ -1164,11 +1145,14 @@ fn it_handles_empty_hash_update_with_existing_hashes() {
         true,
     );
     assert!(result.is_ok(), "Should accept Blake2b hashes");
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 2);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        2
+    );
     assert_eq!(oracle_contract.latest_index, Some(1));
 
     // Save the state before empty update
-    let hashes_before = oracle_contract.hashes.clone();
+    let hashes_before = ring(&accounts, &oracle_contract);
     let latest_index_before = oracle_contract.latest_index;
 
     // Now try to update with an empty hash array
@@ -1186,7 +1170,7 @@ fn it_handles_empty_hash_update_with_existing_hashes() {
     assert!(result.is_ok(), "Should accept empty hash update");
 
     // Contract state should remain unchanged
-    assert_eq!(oracle_contract.hashes, hashes_before);
+    assert_eq!(ring(&accounts, &oracle_contract), hashes_before);
     assert_eq!(oracle_contract.latest_index, latest_index_before);
 
     // The contract still accepts its own algorithm after the empty update
@@ -1204,7 +1188,10 @@ fn it_handles_empty_hash_update_with_existing_hashes() {
         result.is_ok(),
         "Should still accept Blake2b hashes after empty update"
     );
-    assert_eq!(oracle_contract.get_hashes_chronological().len(), 3);
+    assert_eq!(
+        chronological(&oracle_contract, &ring(&accounts, &oracle_contract)).len(),
+        3
+    );
     assert_eq!(oracle_contract.latest_index, Some(2));
 
     // Try to add Sha256 - should fail (type mismatch)
@@ -1317,7 +1304,7 @@ fn it_rejects_a_first_update_in_another_algorithm() {
                 TransactionError::InvalidData
             )),
         );
-        assert!(oracle_contract.hashes.is_empty());
+        assert_eq!(ring(&accounts, &oracle_contract), zero_ring());
         assert_eq!(oracle_contract.latest_index, None);
     }
 
@@ -1333,76 +1320,41 @@ fn it_rejects_a_first_update_in_another_algorithm() {
         )
         .unwrap();
     assert_eq!(
-        oracle_contract.hashes,
+        ring(&accounts, &oracle_contract),
         expected_ring(10, &[make_hash_blake2b(1)])
     );
 }
 
+/// Reverting an update of more hashes than were ever written cannot describe any commit, so it is
+/// refused and the ring is left alone.
 #[test]
-fn it_commits_and_reverts_failed_transaction() {
-    let (accounts, mut oracle_contract, key_1, key_2) = init_tree();
-    let block_state = BlockState::new(1, 1, Policy::max_supported_version());
-
-    // Failed transactions on Oracle contracts are fee-only. With zero fee this is a no-op
-    // on balance, but still exercises commit_failed/revert_failed and log symmetry.
-    let tx = make_signed_transaction(&key_1, Address::from(&key_2.public), 1);
-    let mut tx_logger = TransactionLog::empty();
-    let receipt = accounts
-        .test_commit_failed_transaction(
-            &mut oracle_contract,
-            &tx,
-            &block_state,
-            &mut tx_logger,
-            true,
-        )
-        .expect("Failed to commit/revert failed transaction");
-
-    assert_eq!(receipt, None);
-    assert_eq!(oracle_contract.balance, 1000.try_into().unwrap());
-}
-
-#[test]
-fn it_reverts_update_when_num_hashes_exceeds_current_latest() {
+fn it_rejects_reverting_more_hashes_than_were_written() {
     let (accounts, mut oracle_contract, key_1, _key_2) = init_tree();
     let block_state = BlockState::new(1, 1, Policy::max_supported_version());
 
     // Put exactly one hash, so latest_index = 0.
-    let tx1 = make_update_transaction(Address([1u8; 20]), &key_1, vec![make_hash(1)]);
-    let mut tx_logger1 = TransactionLog::empty();
-    accounts
-        .test_commit_incoming_transaction(
-            &mut oracle_contract,
-            &tx1,
-            &block_state,
-            &mut tx_logger1,
-            true,
-        )
-        .expect("Failed to add initial hash");
+    apply_update(
+        &accounts,
+        &mut oracle_contract,
+        &key_1,
+        vec![make_hash(1)],
+        &block_state,
+    );
     assert_eq!(oracle_contract.latest_index, Some(0));
+    let before = ring(&accounts, &oracle_contract);
 
-    // Revert a larger update (2 hashes) directly. This exercises the defensive branch
-    // num_hashes > current_latest, which clears state.
     let revert_tx = make_update_transaction(
         Address([1u8; 20]),
         &key_1,
         vec![make_hash(10), make_hash(11)],
     );
-    let mut db_txn = accounts.env().write_transaction();
-    let mut txn: nimiq_trie::WriteTransactionProxy = (&mut db_txn).into();
-    let data_store = accounts.data_store(&Address([1u8; 20]));
-    let mut tx_logger2 = TransactionLog::empty();
-    oracle_contract
-        .revert_incoming_transaction(
-            &revert_tx,
-            &block_state,
-            None,
-            data_store.write(&mut txn),
-            &mut tx_logger2,
-        )
-        .expect("Failed to revert oversized update");
+    assert_eq!(
+        revert_with(&accounts, &mut oracle_contract, &revert_tx, None),
+        Err(AccountError::InvalidReceipt)
+    );
 
-    assert_eq!(oracle_contract.latest_index, None);
-    assert!(oracle_contract.hashes.is_empty());
+    assert_eq!(oracle_contract.latest_index, Some(0));
+    assert_eq!(ring(&accounts, &oracle_contract), before);
 }
 
 #[test]
@@ -1490,9 +1442,8 @@ fn it_rejects_revert_owner_change_with_invalid_receipt_serialization() {
 // the bridge later verifies burn proofs against enters the ring buffer through this one check
 // (`proof.is_signed_by(&self.owner)` in `OracleContract::commit_incoming_transaction`). If it
 // could be bypassed, anyone could attest an arbitrary Merkle root and drain the bridge up to its
-// locked balance. Owner *changes* and withdrawals were already covered by
-// `it_rejects_owner_change_with_invalid_signature` and
-// `it_rejects_withdrawal_with_invalid_signature`; these cover the update path itself.
+// locked balance. Owner *changes* were already covered by
+// `it_rejects_owner_change_with_invalid_signature`; these cover the update path itself.
 
 /// A non-owner cannot attest state hashes: the existing ring buffer, its entries and
 /// `latest_index` must all survive untouched, so they cannot overwrite or extend the slots the
@@ -1516,7 +1467,7 @@ fn it_rejects_update_from_non_owner_without_disturbing_existing_hashes() {
         )
         .expect("owner update should succeed");
 
-    let hashes_before = oracle_contract.hashes.clone();
+    let hashes_before = ring(&accounts, &oracle_contract);
     let latest_before = oracle_contract.latest_index;
     assert_eq!(latest_before, Some(2));
 
@@ -1533,10 +1484,10 @@ fn it_rejects_update_from_non_owner_without_disturbing_existing_hashes() {
     );
 
     assert_eq!(result, Err(AccountError::InvalidSignature));
-    assert_eq!(oracle_contract.hashes, hashes_before);
+    assert_eq!(ring(&accounts, &oracle_contract), hashes_before);
     assert_eq!(oracle_contract.latest_index, latest_before);
     assert_eq!(
-        oracle_contract.get_hashes_chronological(),
+        chronological(&oracle_contract, &hashes_before),
         first_writes(&owner_hashes),
         "the attested entries must be exactly what the owner attested"
     );
@@ -1580,8 +1531,8 @@ fn it_rejects_unsigned_update() {
     assert_eq!(result, Err(AccountError::InvalidSignature));
     assert_eq!(oracle_contract.latest_index, None);
     assert!(
-        oracle_contract.hashes.is_empty(),
-        "a rejected update must not initialize the ring buffer"
+        slots_with_leaves(&accounts, &oracle_contract).is_empty(),
+        "a rejected update must not write any slot"
     );
     assert!(tx_logger.logs.is_empty(), "no log for a rejected update");
 }
@@ -1636,7 +1587,7 @@ fn oracle_updates_are_append_only_and_never_rewrite_a_retained_index() {
     assert_eq!(oracle.latest_index, Some(5));
 
     let before: Vec<AnyHash> = (0..=5)
-        .map(|i| oracle.get_hash_at_index(i).cloned().unwrap())
+        .map(|i| entry_at(&accounts, &oracle, i).unwrap())
         .collect();
 
     // Six more. The ring now holds twelve writes in ten slots, so slots 0 and 1 are written again.
@@ -1654,8 +1605,8 @@ fn oracle_updates_are_append_only_and_never_rewrite_a_retained_index() {
     // second update could not touch them.
     for index in 2..=5u64 {
         assert_eq!(
-            oracle.get_hash_at_index(index),
-            Some(&before[index as usize]),
+            entry_at(&accounts, &oracle, index),
+            Some(before[index as usize].clone()),
             "index {index} was rewritten by a later update"
         );
     }
@@ -1665,13 +1616,13 @@ fn oracle_updates_are_append_only_and_never_rewrite_a_retained_index() {
     // and the value written at index 10 or 11, so a proof for the old index extends by one node.
     for index in [0u64, 1] {
         assert_eq!(
-            oracle.get_hash_at_index(index),
-            Some(&before[index as usize].digest(&second[index as usize + 4])),
+            entry_at(&accounts, &oracle, index),
+            Some(before[index as usize].digest(&second[index as usize + 4])),
             "index {index} must resolve to its slot, folded onto the entry written at it"
         );
         assert_eq!(
-            oracle.get_hash_at_index(index),
-            oracle.get_hash_at_index(index + 10),
+            entry_at(&accounts, &oracle, index),
+            entry_at(&accounts, &oracle, index + 10),
             "index {index} and index {} share a slot",
             index + 10
         );
@@ -1680,15 +1631,15 @@ fn oracle_updates_are_append_only_and_never_rewrite_a_retained_index() {
     // The appended entries in slots never written before fold onto the zero hash.
     for (offset, attested) in second[..4].iter().enumerate() {
         assert_eq!(
-            oracle.get_hash_at_index(6 + offset as u64),
-            Some(&attested.zero_of_same_type().digest(attested)),
+            entry_at(&accounts, &oracle, 6 + offset as u64),
+            Some(attested.zero_of_same_type().digest(attested)),
             "entry {} is not the fold of its slot's zero hash and the attested root",
             6 + offset
         );
     }
 
     // An index not written yet does not resolve.
-    assert_eq!(oracle.get_hash_at_index(12), None);
+    assert_eq!(entry_at(&accounts, &oracle, 12), None);
 }
 
 /// Re-attesting a root the oracle already holds appends a new entry rather than replacing the old
@@ -1708,7 +1659,7 @@ fn re_attesting_the_same_root_appends_instead_of_replacing() {
         vec![root.clone()],
         &block_state,
     );
-    let first_entry = oracle.get_hash_at_index(0).cloned().unwrap();
+    let first_entry = entry_at(&accounts, &oracle, 0).unwrap();
     assert_eq!(first_entry, root.zero_of_same_type().digest(&root));
 
     apply_update(
@@ -1720,12 +1671,10 @@ fn re_attesting_the_same_root_appends_instead_of_replacing() {
     );
 
     assert_eq!(oracle.latest_index, Some(1), "the update appended");
+    let slots = ring(&accounts, &oracle);
+    assert_eq!(slots[0], first_entry, "the original entry is untouched",);
     assert_eq!(
-        oracle.hashes[0], first_entry,
-        "the original entry is untouched",
-    );
-    assert_eq!(
-        oracle.hashes[1], first_entry,
+        slots[1], first_entry,
         "the same root folded onto a fresh slot gives the same entry, in a different slot",
     );
 
@@ -1740,9 +1689,10 @@ fn re_attesting_the_same_root_appends_instead_of_replacing() {
         &block_state,
     );
     assert_eq!(oracle.latest_index, Some(10));
-    assert_eq!(oracle.hashes[0], first_entry.digest(&root));
+    let slots = ring(&accounts, &oracle);
+    assert_eq!(slots[0], first_entry.digest(&root));
     assert_ne!(
-        oracle.hashes[0], first_entry,
+        slots[0], first_entry,
         "a second write of the same root still changes its slot",
     );
 }
@@ -1766,7 +1716,7 @@ fn every_update_reverts_exactly_across_wraps() {
         let hashes: Vec<AnyHash> = (0..size)
             .map(|i| make_hash((round * 10 + i) as u8))
             .collect();
-        let before = oracle.clone();
+        let before = (oracle.clone(), ring(&accounts, &oracle));
         let (tx, receipt) = commit_update_returning_receipt(
             &accounts,
             &mut oracle,
@@ -1777,7 +1727,7 @@ fn every_update_reverts_exactly_across_wraps() {
 
         written.extend(hashes);
         assert_eq!(oracle.latest_index, Some(written.len() as u64 - 1));
-        assert_eq!(oracle.hashes, expected_ring(10, &written));
+        assert_eq!(ring(&accounts, &oracle), expected_ring(10, &written));
         assert_eq!(
             receipt.is_some(),
             written.len() > 10,
@@ -1786,11 +1736,13 @@ fn every_update_reverts_exactly_across_wraps() {
         history.push((before, tx, receipt));
     }
 
-    for (before, tx, receipt) in history.into_iter().rev() {
+    for ((before, ring_before), tx, receipt) in history.into_iter().rev() {
         assert_eq!(revert_with(&accounts, &mut oracle, &tx, receipt), Ok(()));
         assert_eq!(oracle, before);
+        assert_eq!(ring(&accounts, &oracle), ring_before);
     }
     assert_eq!(oracle, fresh);
+    assert!(slots_with_leaves(&accounts, &oracle).is_empty());
 }
 
 // =====================================================================
@@ -1863,13 +1815,18 @@ fn revert_with(
     let mut db_txn = accounts.env().write_transaction();
     let mut txn: nimiq_trie::WriteTransactionProxy = (&mut db_txn).into();
     let data_store = accounts.data_store(&Address([1u8; 20]));
-    oracle.revert_incoming_transaction(
+    let result = oracle.revert_incoming_transaction(
         tx,
         &block_state,
         receipt,
         data_store.write(&mut txn),
         &mut TransactionLog::empty(),
-    )
+    );
+    // Keep the slots of a successful revert, for the caller to read.
+    if result.is_ok() {
+        db_txn.commit();
+    }
+    result
 }
 
 /// Without the receipt the overwritten entries are unrecoverable, since each slot now holds a hash
@@ -1878,18 +1835,20 @@ fn revert_with(
 fn it_rejects_revert_of_an_evicting_update_without_receipt() {
     let (accounts, mut oracle, tx, receipt) = evicting_update(&[11, 12, 13]);
     let before = oracle.clone();
+    let ring_before = ring(&accounts, &oracle);
 
     assert_eq!(
         revert_with(&accounts, &mut oracle, &tx, None),
         Err(AccountError::InvalidReceipt),
     );
     assert_eq!(oracle, before, "a refused revert must not touch the ring");
+    assert_eq!(ring(&accounts, &oracle), ring_before);
 
     // The genuine receipt does revert it, so the refusal above is about the missing receipt.
     assert_eq!(revert_with(&accounts, &mut oracle, &tx, receipt), Ok(()));
     assert_eq!(oracle.latest_index, Some(9));
     assert_eq!(
-        oracle.hashes,
+        ring(&accounts, &oracle),
         expected_ring(10, &(1..=10).map(make_hash).collect::<Vec<_>>()),
         "the pre-update ring is restored exactly",
     );
@@ -1906,9 +1865,11 @@ fn it_rejects_revert_of_an_evicting_update_whose_receipt_has_the_wrong_length() 
     // A genuine receipt from a *different* update, which overwrote two hashes rather than three.
     let (_other_accounts, _other_oracle, _other_tx, shorter) = evicting_update(&[11, 12]);
 
+    let ring_before = ring(&accounts, &oracle);
     assert_eq!(
         revert_with(&accounts, &mut oracle, &tx, shorter),
         Err(AccountError::InvalidReceipt),
     );
     assert_eq!(oracle, before);
+    assert_eq!(ring(&accounts, &oracle), ring_before);
 }
