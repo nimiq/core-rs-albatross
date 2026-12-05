@@ -2171,8 +2171,11 @@ fn a_release_whose_oracle_slot_was_overwritten_succeeds_with_one_more_node() {
 }
 
 /// The oracle a bridge points at is deleted (its balance is withdrawn to zero, pruning the
-/// account). Releases must fail closed rather than verify against nothing, the locked funds must
-/// stay put, and they must become releasable again once a valid oracle exists at that address.
+/// account). Releases must fail closed rather than verify against nothing, and the locked funds
+/// must stay put. A release reads whatever oracle is at the bridge's oracle address, so it goes
+/// through once a valid oracle is there again. Only the initial state can put one there: on a
+/// chain a withdrawn oracle never returns, since a contract's address is the hash of its creation
+/// (`releases_fail_closed_for_good_once_the_oracle_is_withdrawn` in the blockchain tests).
 #[test]
 fn releases_fail_closed_when_the_oracle_contract_is_gone_and_recover_when_it_returns() {
     let owner = KeyPair::generate_default_csprng();
@@ -2238,8 +2241,8 @@ fn releases_fail_closed_when_the_oracle_contract_is_gone_and_recover_when_it_ret
         Coin::from_u64_unchecked(BRIDGE_DEPOSIT),
     );
 
-    // Once a valid oracle attesting the burn exists again, the same release goes through: the
-    // funds were never stranded, only unreachable while the oracle was missing.
+    // With a valid oracle attesting the burn at the address, the same release goes through: the
+    // bridge's checks hold nothing against it from the oracle's absence.
     let test = TestCommitRevert::with_initial_state(&[
         (
             oracle_addr(),
