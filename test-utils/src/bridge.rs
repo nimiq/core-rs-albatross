@@ -5,6 +5,7 @@
 //! [`chain_config`]). Keys are fixed rather than generated, so every run builds the same
 //! transactions.
 
+use nimiq_account::OracleContract;
 use nimiq_block::Block;
 use nimiq_blockchain_interface::{AbstractBlockchain, PushResult};
 use nimiq_database::traits::WriteTransaction;
@@ -169,6 +170,18 @@ pub fn oracle_update_tx(
     hashes: Vec<AnyHash>,
     validity_start_height: u32,
 ) -> Transaction {
+    oracle_update_tx_with_fee(oracle, owner, hashes, 0, validity_start_height)
+}
+
+/// Like [`oracle_update_tx`], with the relayer paying `fee`. The relayer pays it also when the
+/// oracle refuses the update, as the sender of any failed transaction does.
+pub fn oracle_update_tx_with_fee(
+    oracle: &Address,
+    owner: &KeyPair,
+    hashes: Vec<AnyHash>,
+    fee: u64,
+    validity_start_height: u32,
+) -> Transaction {
     let relayer = funds();
     let data = IncomingOracleTransactionData::Update {
         hashes,
@@ -179,7 +192,7 @@ pub fn oracle_update_tx(
         AccountType::Basic,
         oracle.clone(),
         AccountType::Oracle,
-        Coin::ZERO,
+        Coin::from_u64_unchecked(fee),
         data.serialize_to_vec(),
         validity_start_height,
         NetworkId::UnitAlbatross,
@@ -469,5 +482,107 @@ impl BridgeChain {
             .read()
             .get_account_if_complete(address)
             .map_or(0, |account| u64::from(account.balance()))
+    }
+}
+
+/// An oracle's ring buffer computed from the values written to it alone, independently of the
+/// contract. Every slot starts at the zero hash, and writing `value` at global index `i` replaces
+/// slot `i mod hash_count` with `H(slot || value)`.
+#[derive(Clone, Debug)]
+pub struct OracleRing {
+    pub hash_count: u16,
+    pub algorithm: HashType,
+    /// `written[i]` is the value written at global index `i`.
+    pub written: Vec<AnyHash>,
+}
+
+impl OracleRing {
+    /// A ring of `hash_count` slots that nothing was written to yet.
+    pub fn new(hash_count: u16, algorithm: HashType) -> Self {
+        assert!(hash_count > 0);
+        OracleRing {
+            hash_count,
+            algorithm,
+            written: Vec::new(),
+        }
+    }
+
+    /// Writes `values` at the next indices and returns the index of the first one.
+    pub fn write(&mut self, values: impl IntoIterator<Item = AnyHash>) -> u64 {
+        let first = self.written.len() as u64;
+        self.written.extend(values);
+        first
+    }
+
+    /// The latest index written, if any.
+    pub fn latest_index(&self) -> Option<u64> {
+        (self.written.len() as u64).checked_sub(1)
+    }
+
+    /// The slot that `index` is written to.
+    pub fn slot(&self, index: u64) -> u64 {
+        index % u64::from(self.hash_count)
+    }
+
+    /// The slots, as the contract stores them: none before the first write.
+    pub fn slots(&self) -> Vec<AnyHash> {
+        if self.written.is_empty() {
+            return Vec::new();
+        }
+        let mut slots = vec![self.algorithm.zero(); self.hash_count as usize];
+        for (index, value) in self.written.iter().enumerate() {
+            let slot = self.slot(index as u64) as usize;
+            slots[slot] = slots[slot].digest(value);
+        }
+        slots
+    }
+
+    /// The value of the slot of `index` just before `index` was written: the zero hash on the
+    /// slot's first use, else the fold of every earlier value written to it.
+    pub fn slot_before(&self, index: u64) -> AnyHash {
+        (self.slot(index)..index)
+            .step_by(self.hash_count as usize)
+            .fold(self.algorithm.zero(), |slot, i| {
+                slot.digest(&self.written[i as usize])
+            })
+    }
+
+    /// The buffer levels of a proof for the value written at `index`, as `(sibling,
+    /// sibling_is_left)`: the value it overwrote on the left, then every value written to its slot
+    /// since on the right.
+    pub fn buffer_levels(&self, index: u64) -> Vec<(AnyHash, bool)> {
+        let mut levels = vec![(self.slot_before(index), true)];
+        levels.extend(
+            self.written
+                .iter()
+                .skip(index as usize + self.hash_count as usize)
+                .step_by(self.hash_count as usize)
+                .map(|value| (value.clone(), false)),
+        );
+        levels
+    }
+
+    /// An oracle contract in this state, owned by `owner`.
+    pub fn contract(&self, owner: &Address, balance: u64) -> OracleContract {
+        OracleContract {
+            owner: owner.clone(),
+            balance: Coin::from_u64_unchecked(balance),
+            hash_count: self.hash_count,
+            hash_algorithm: self.algorithm,
+            hashes: self.slots(),
+            latest_index: self.latest_index(),
+        }
+    }
+
+    /// Panics unless `oracle` holds this ring.
+    pub fn assert_held_by(&self, oracle: &OracleContract) {
+        assert_eq!(oracle.hash_count, self.hash_count);
+        assert_eq!(oracle.hash_algorithm, self.algorithm);
+        assert_eq!(
+            oracle.latest_index,
+            self.latest_index(),
+            "the oracle's latest index"
+        );
+        assert_eq!(oracle.hashes, self.slots(), "the oracle's slots");
     }
 }

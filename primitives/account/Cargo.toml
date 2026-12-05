@@ -39,6 +39,7 @@ nimiq-vrf = { workspace = true }
 
 [dev-dependencies]
 hex = "0.4"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3.27"
 
 nimiq-genesis-builder = { workspace = true }
