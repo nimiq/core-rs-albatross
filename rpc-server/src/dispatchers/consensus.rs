@@ -98,7 +98,22 @@ impl ConsensusDispatcher {
             .get_account_if_complete(&bridge.oracle_address)
             .ok_or(Error::NoConsensus)?
         {
-            Account::Oracle(oracle) => Some(oracle),
+            Account::Oracle(oracle) => {
+                // The slot the proof names, as the bridge reads it. An unwritten index has no
+                // slot, and the proof check refuses it whatever the value.
+                let slot_value = match oracle.slot_of_index(burn_proof.oracle_state_index) {
+                    Some(slot) => {
+                        let data_store =
+                            blockchain.state.accounts.data_store(&bridge.oracle_address);
+                        let db_txn = blockchain.read_transaction();
+                        oracle
+                            .slot(&data_store.read(&db_txn), slot)
+                            .map_err(|_| Error::NoConsensus)?
+                    }
+                    None => oracle.hash_algorithm.zero(),
+                };
+                Some((oracle, slot_value))
+            }
             _ => None,
         };
         // The nonce store may not be synced yet, if the node is still syncing its accounts tree.
@@ -113,7 +128,9 @@ impl ConsensusDispatcher {
         verify_bridge_release(
             bridge_address,
             &bridge,
-            oracle.as_ref(),
+            oracle
+                .as_ref()
+                .map(|(oracle, slot_value)| (oracle, slot_value)),
             nonce,
             target,
             value,
@@ -146,15 +163,15 @@ fn parse_burn_proof(
 }
 
 /// Checks a release that `target` signs and receives against the bridge at `bridge_address`, its
-/// oracle and the last `nonce` released to `target`. The checks mirror
-/// `BridgeContract::commit_outgoing_transaction`.
+/// oracle with the current value of the slot that `burn_proof` names, and the last `nonce` released
+/// to `target`. The checks mirror `BridgeContract::commit_outgoing_transaction`.
 ///
 /// Returns the reason why the release would fail.
 #[allow(clippy::too_many_arguments)]
 fn verify_bridge_release(
     bridge_address: &Address,
     bridge: &BridgeContract,
-    oracle: Option<&OracleContract>,
+    oracle: Option<(&OracleContract, &AnyHash)>,
     nonce: u64,
     target: &Address,
     value: Coin,
@@ -199,8 +216,9 @@ fn verify_bridge_release(
             bridge.oracle_address
         )
     })?;
+    let (oracle, slot_value) = oracle;
     bridge
-        .verify_burn_proof(oracle, burn_proof)
+        .verify_burn_proof(oracle, slot_value, burn_proof)
         .map_err(|error| error.to_string())?;
 
     if bridge.balance < burn.amount {
@@ -1716,77 +1734,6 @@ impl ConsensusInterface for ConsensusDispatcher {
             .data;
         self.send_raw_transaction(raw_tx).await
     }
-
-    async fn create_delete_oracle_transaction(
-        &self,
-        owner_wallet: Address,
-        oracle_address: Address,
-        recipient: Address,
-        value: Coin,
-        fee: Coin,
-        validity_start_height: ValidityStartHeight,
-    ) -> RPCResult<String, (), Self::Error> {
-        // The oracle contract only accepts a withdrawal of its full balance with no fee on top. A
-        // withdrawal with a fee fails, and the contract cannot even charge the fee of the failed
-        // transaction, so such a transaction must not be built.
-        if !fee.is_zero() {
-            return Err(Error::InvalidArgument(
-                "Fee: withdrawing an oracle deposit requires a zero fee".to_string(),
-            ));
-        }
-
-        let transaction = TransactionBuilder::new_delete_oracle(
-            &self.get_wallet_keypair(&owner_wallet)?,
-            oracle_address,
-            recipient,
-            value,
-            fee,
-            self.validity_start_height(validity_start_height),
-            self.get_network_id(),
-        )?;
-
-        Ok(transaction_to_hex_string(&transaction).into())
-    }
-
-    async fn send_delete_oracle_transaction(
-        &self,
-        owner_wallet: Address,
-        oracle_address: Address,
-        recipient: Address,
-        value: Coin,
-        fee: Coin,
-        validity_start_height: ValidityStartHeight,
-    ) -> RPCResult<Blake2bHash, (), Self::Error> {
-        // If the node is in the position of having a full state, it can check upfront if this transaction makes sense
-        if let BlockchainReadProxy::Full(blockchain) = self.consensus.blockchain.read() {
-            match blockchain
-                .get_account_if_complete(&oracle_address)
-                .ok_or(Error::NoConsensus)?
-            {
-                Account::Oracle(oracle) if oracle.balance != value => {
-                    return Err(Error::InvalidArgument(format!(
-                        "Value: must equal the oracle balance of {}",
-                        oracle.balance
-                    )));
-                }
-                Account::Oracle(_) => {}
-                _ => return Err(Error::InvalidAddress(oracle_address)),
-            }
-        }
-
-        let raw_tx = self
-            .create_delete_oracle_transaction(
-                owner_wallet,
-                oracle_address,
-                recipient,
-                value,
-                fee,
-                validity_start_height,
-            )
-            .await?
-            .data;
-        self.send_raw_transaction(raw_tx).await
-    }
 }
 
 #[cfg(test)]
@@ -1927,27 +1874,43 @@ mod tests {
         .unwrap()
     }
 
+    /// An oracle and the values of its slots.
+    struct Ring {
+        oracle: OracleContract,
+        slots: Vec<AnyHash>,
+    }
+
+    impl Ring {
+        /// The oracle with the slot that `burn_proof` names, as the dispatcher reads them.
+        fn view(&self, burn_proof: &OutgoingTransaction) -> (&OracleContract, &AnyHash) {
+            let slot = burn_proof.oracle_state_index % u64::from(self.oracle.hash_count);
+            (&self.oracle, &self.slots[slot as usize])
+        }
+    }
+
     /// An oracle whose slots commit to single-leaf trees holding the given burn transactions,
     /// each written to its own slot the way the oracle contract writes its updates.
-    fn oracle(burns: &[Vec<u8>]) -> OracleContract {
+    fn oracle(burns: &[Vec<u8>]) -> Ring {
         let hash_count = 4;
-        let mut hashes = vec![blake2b(&[]).zero_of_same_type(); hash_count];
+        let mut slots = vec![blake2b(&[]).zero_of_same_type(); hash_count];
         for (index, burn) in burns.iter().enumerate() {
-            hashes[index] = hashes[index].digest(&record_leaf(burn));
+            slots[index] = slots[index].digest(&record_leaf(burn));
         }
-        OracleContract {
-            owner: Address::from([0x01u8; 20]),
-            balance: Coin::from_u64_unchecked(1_000),
-            hash_count: hash_count as u16,
-            hash_algorithm: HashType::Blake2b,
-            hashes,
-            latest_index: Some(burns.len() as u64 - 1),
+        Ring {
+            oracle: OracleContract {
+                owner: Address::from([0x01u8; 20]),
+                balance: Coin::from_u64_unchecked(1_000),
+                hash_count: hash_count as u16,
+                hash_algorithm: HashType::Blake2b,
+                latest_index: Some(burns.len() as u64 - 1),
+            },
+            slots,
         }
     }
 
     fn verify(
         bridge: &BridgeContract,
-        oracle: Option<&OracleContract>,
+        oracle: Option<&Ring>,
         nonce: u64,
         value: u64,
         burn_proof: &OutgoingTransaction,
@@ -1957,7 +1920,7 @@ mod tests {
 
     fn verify_with_fee(
         bridge: &BridgeContract,
-        oracle: Option<&OracleContract>,
+        oracle: Option<&Ring>,
         nonce: u64,
         value: u64,
         fee: u64,
@@ -1966,7 +1929,7 @@ mod tests {
         verify_bridge_release(
             &bridge_address(),
             bridge,
-            oracle,
+            oracle.map(|ring| ring.view(burn_proof)),
             nonce,
             &target(),
             Coin::from_u64_unchecked(value),
@@ -2013,7 +1976,7 @@ mod tests {
             verify_bridge_release(
                 &bridge_address(),
                 &bridge(10_000),
-                Some(&oracle),
+                Some(oracle.view(&proof)),
                 0,
                 &Address::from([0xBBu8; 20]),
                 Coin::from_u64_unchecked(AMOUNT),
@@ -2129,7 +2092,7 @@ mod tests {
             verify_bridge_release(
                 &Address::from([0x0Cu8; 20]),
                 &bridge(10_000),
-                Some(&oracle),
+                Some(oracle.view(&burn_proof(burn_data(1), 0))),
                 0,
                 &target(),
                 Coin::from_u64_unchecked(AMOUNT),
@@ -2193,8 +2156,8 @@ mod tests {
 
         // Index 4 lands in slot 0 again, so the slot now holds a node over the burn's entry.
         let later = blake2b(b"a later root");
-        oracle.hashes[0] = oracle.hashes[0].digest(&later);
-        oracle.latest_index = Some(4);
+        oracle.slots[0] = oracle.slots[0].digest(&later);
+        oracle.oracle.latest_index = Some(4);
 
         rejects(
             verify(&bridge(10_000), Some(&oracle), 0, AMOUNT, &original),

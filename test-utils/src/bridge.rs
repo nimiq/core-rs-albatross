@@ -5,14 +5,18 @@
 //! [`chain_config`]). Keys are fixed rather than generated, so every run builds the same
 //! transactions.
 
+use nimiq_account::{Accounts, OracleContract, OracleContractStore};
 use nimiq_block::Block;
 use nimiq_blockchain_interface::{AbstractBlockchain, PushResult};
-use nimiq_database::traits::WriteTransaction;
+use nimiq_database::traits::{Database, WriteTransaction};
 use nimiq_genesis::NetworkId;
 use nimiq_hash::{Blake2bHash, Blake2bHasher, HashOutput, Hasher};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
 use nimiq_primitives::{
-    account::AccountType, coin::Coin, key_nibbles::KeyNibbles, policy::upgrades,
+    account::AccountType,
+    coin::Coin,
+    key_nibbles::KeyNibbles,
+    policy::{upgrades, Policy},
 };
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_transaction::{
@@ -28,12 +32,12 @@ use nimiq_transaction::{
     SignatureProof, Transaction,
 };
 use nimiq_transaction_builder::TransactionBuilder;
+use nimiq_trie::WriteTransactionProxy;
 use nimiq_utils::merkle::MerklePath;
 
 use crate::{block_production::TemporaryBlockProducer, blockchain::REWARD_KEY};
 
 pub const SOURCE_CHAIN_ID: u32 = 1;
-pub const ORACLE_DEPOSIT: u64 = 1_000;
 pub const BRIDGE_DEPOSIT: u64 = 10_000;
 pub const BURN_BLOCK_HEIGHT: u32 = 42;
 /// The contract on the source chain whose records the bridge releases.
@@ -122,6 +126,11 @@ pub fn record_leaf(record: &[u8]) -> AnyHash {
     blake2b(blake2b(record).as_bytes())
 }
 
+/// The deposit an oracle with `hash_count` slots must make.
+pub fn oracle_deposit(hash_count: u16) -> u64 {
+    u64::from(hash_count) * Policy::ORACLE_SLOT_DEPOSIT
+}
+
 pub fn create_oracle_tx(
     owner: &KeyPair,
     hash_count: u16,
@@ -132,7 +141,7 @@ pub fn create_oracle_tx(
         Address::from(&owner.public),
         hash_count,
         HashType::Blake2b,
-        Coin::from_u64_unchecked(ORACLE_DEPOSIT),
+        Coin::from_u64_unchecked(oracle_deposit(hash_count)),
         Coin::ZERO,
         validity_start_height,
         NetworkId::UnitAlbatross,
@@ -470,4 +479,33 @@ impl BridgeChain {
             .get_account_if_complete(address)
             .map_or(0, |account| u64::from(account.balance()))
     }
+}
+
+/// Seeds `slots` into the data store of the oracle at `oracle`, as the contract stores them: a
+/// zero hash has no leaf.
+pub fn put_oracle_slots(accounts: &Accounts, oracle: &Address, slots: &[AnyHash]) {
+    let mut raw_txn = accounts.env.write_transaction();
+    let mut txn: WriteTransactionProxy = (&mut raw_txn).into();
+    for (slot, value) in slots.iter().enumerate() {
+        if *value != value.zero_of_same_type() {
+            let key = OracleContractStore::global_slot_key(oracle, slot as u16);
+            accounts.tree.put(&mut txn, &key, value).unwrap();
+        }
+    }
+    accounts.tree.update_root(&mut txn).unwrap();
+    raw_txn.commit();
+}
+
+/// The values of all slots of `oracle`, the oracle at `address`.
+pub fn oracle_slots(
+    accounts: &Accounts,
+    address: &Address,
+    oracle: &OracleContract,
+) -> Vec<AnyHash> {
+    let txn = accounts.env.read_transaction();
+    let data_store = accounts.data_store(address);
+    let data_store = data_store.read(&txn);
+    (0..oracle.hash_count)
+        .map(|slot| oracle.slot(&data_store, slot).expect("complete tree"))
+        .collect()
 }

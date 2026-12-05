@@ -143,6 +143,15 @@ impl Policy {
     /// deletion fails and thus a fee gets deducted from it.
     pub const VALIDATOR_DEPOSIT: u64 = 10_000_000_000;
 
+    /// The deposit an oracle contract locks per slot of its ring buffer, in Lunas (1 NIM =
+    /// 100,000 Lunas), so 1,000 NIM. Each slot can become a leaf of the accounts tree, and an
+    /// oracle's deposit is never returned, so this prices the state an oracle can hold.
+    pub const ORACLE_SLOT_DEPOSIT: u64 = 100_000_000;
+
+    /// The most slots an oracle contract's ring buffer can have. A burn proof's path stays valid
+    /// for `hash_count` writes of the oracle, which at one write a minute is over 8 hours here.
+    pub const ORACLE_MAX_HASH_COUNT: u16 = 500;
+
     /// The stake necessary to create a staker in Lunas (1 NIM = 100,000 Lunas).
     /// This minimum is applied to the amount of:
     ///     - non-retired stake

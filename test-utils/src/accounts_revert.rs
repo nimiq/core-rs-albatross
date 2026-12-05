@@ -39,6 +39,8 @@ macro_rules! impl_accounts_trait {
                     data_store.write(&mut txn),
                     logger,
                 )?;
+                // As `Accounts::commit` does after a block.
+                self.accounts.tree.update_root(&mut txn).expect("complete tree");
 
                 // Potentially keep the commit.
                 let intermediate_account_state = account.clone();
@@ -56,6 +58,7 @@ macro_rules! impl_accounts_trait {
                     data_store.write(&mut txn),
                     &mut revert_logger,
                 )?;
+                self.accounts.tree.update_root(&mut txn).expect("complete tree");
 
                 // Check account against initial account after revert.
                 assert_eq!(

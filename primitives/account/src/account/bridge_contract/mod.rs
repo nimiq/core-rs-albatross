@@ -7,12 +7,15 @@ use nimiq_primitives::{
     trie::error::{IncompleteTrie, MerkleRadixTrieError},
 };
 use nimiq_serde::{Deserialize, Serialize};
-use nimiq_transaction::account::bridge_contract::{
-    AnyMerkleProof, BridgeError, ChainConfig, OutgoingTransaction, ParsedBurnData,
-};
 #[cfg(feature = "interaction-traits")]
 use nimiq_transaction::account::bridge_contract::{
     CreationTransactionData, OutgoingBridgeTransactionData,
+};
+use nimiq_transaction::account::{
+    bridge_contract::{
+        AnyMerkleProof, BridgeError, ChainConfig, OutgoingTransaction, ParsedBurnData,
+    },
+    htlc_contract::AnyHash,
 };
 #[cfg(feature = "interaction-traits")]
 use nimiq_transaction::{inherent::Inherent, HashType, Transaction};
@@ -23,6 +26,8 @@ pub use store::BridgeContractStoreWrite;
 pub use store::BridgeNonce;
 use thiserror::Error;
 
+#[cfg(feature = "interaction-traits")]
+use crate::account::oracle_contract::OracleContractStore;
 use crate::{account::oracle_contract::OracleContract, convert_receipt, AccountReceipt};
 #[cfg(feature = "interaction-traits")]
 use crate::{
@@ -86,7 +91,8 @@ impl BridgeContract {
         stored_nonce(data_store, address)
     }
 
-    /// Checks that `burn_proof` proves its burn record against `oracle`, the bridge's oracle.
+    /// Checks that `burn_proof` proves its burn record against `oracle`, the bridge's oracle, whose
+    /// slot `oracle.slot_of_index(burn_proof.oracle_state_index)` currently holds `slot_value`.
     ///
     /// The oracle has `n` slots (`hash_count`). Its write at index `i` stores the root `r_i` of a
     /// record tree in slot `i mod n`, replacing the slot's value `s` with `H(s ++ r_i)`; a slot
@@ -108,6 +114,7 @@ impl BridgeContract {
     pub fn verify_burn_proof(
         &self,
         oracle: &OracleContract,
+        slot_value: &AnyHash,
         burn_proof: &OutgoingTransaction,
     ) -> Result<(), BurnProofError> {
         match burn_proof.merkle_proof {
@@ -120,8 +127,8 @@ impl BridgeContract {
         }
 
         let index = burn_proof.oracle_state_index;
-        let slot_value = oracle
-            .get_hash_at_index(index)
+        oracle
+            .slot_of_index(index)
             .ok_or(BurnProofError::UnwrittenIndex(index))?;
 
         // A prover who names an older index of the same slot is credited more slot levels, but
@@ -228,6 +235,14 @@ trait ReleaseState {
 
     /// The account at `address`, if there is one.
     fn account(&self, address: &Address) -> Result<Option<Account>, AccountError>;
+
+    /// The current value of `slot` of `oracle`, the account at `address`.
+    fn oracle_slot(
+        &self,
+        address: &Address,
+        oracle: &OracleContract,
+        slot: u16,
+    ) -> Result<AnyHash, AccountError>;
 }
 
 /// The mempool checks releases against this state, also while the node is still syncing its
@@ -243,6 +258,18 @@ impl ReleaseState for DataStoreRead<'_, '_, '_, '_> {
         self.try_get_global(&KeyNibbles::from(address))
             .map_err(not_synced)
     }
+
+    fn oracle_slot(
+        &self,
+        address: &Address,
+        oracle: &OracleContract,
+        slot: u16,
+    ) -> Result<AnyHash, AccountError> {
+        let value = self
+            .try_get_global(&OracleContractStore::global_slot_key(address, slot))
+            .map_err(not_synced)?;
+        Ok(value.unwrap_or_else(|| oracle.hash_algorithm.zero()))
+    }
 }
 
 /// Blocks are applied to a complete tree only (`Accounts::commit_batch` asserts it).
@@ -256,6 +283,16 @@ impl ReleaseState for DataStoreWrite<'_, '_, '_, '_, '_> {
 
     fn account(&self, address: &Address) -> Result<Option<Account>, AccountError> {
         Ok(self.get_global(&KeyNibbles::from(address)))
+    }
+
+    fn oracle_slot(
+        &self,
+        address: &Address,
+        oracle: &OracleContract,
+        slot: u16,
+    ) -> Result<AnyHash, AccountError> {
+        let value = self.get_global(&OracleContractStore::global_slot_key(address, slot));
+        Ok(value.unwrap_or_else(|| oracle.hash_algorithm.zero()))
     }
 }
 
@@ -385,8 +422,13 @@ impl BridgeContract {
         };
 
         // The proof must end in the current value of the oracle slot that the relayer's root was
-        // written to.
-        self.verify_burn_proof(&oracle, &release.burn_proof)
+        // written to. An unwritten index has no slot to read; `verify_burn_proof` refuses it.
+        let index = release.burn_proof.oracle_state_index;
+        let slot_value = match oracle.slot_of_index(index) {
+            Some(slot) => state.oracle_slot(&self.oracle_address, &oracle, slot)?,
+            None => oracle.hash_algorithm.zero(),
+        };
+        self.verify_burn_proof(&oracle, &slot_value, &release.burn_proof)
             .map_err(|error| {
                 log::debug!(%error, "Invalid burn proof");
                 match error {

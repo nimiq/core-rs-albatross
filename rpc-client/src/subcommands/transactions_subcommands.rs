@@ -438,7 +438,8 @@ pub enum TransactionCommand {
         /// The owner of the oracle contract.
         owner: Address,
 
-        /// The number of hashes that can be stored (ring buffer size).
+        /// The number of slots of the ring buffer, at most 500. The value must deposit 1,000 NIM
+        /// per slot, which stays locked for good.
         hash_count: u16,
 
         /// The hashing algorithm of every hash the oracle stores. It cannot be changed later.
@@ -492,24 +493,6 @@ pub enum TransactionCommand {
 
         #[clap(flatten)]
         tx_commons: TxCommon,
-    },
-
-    /// Sends a transaction withdrawing the deposit of an oracle contract to the network.
-    /// This deletes the contract. The value must equal the full balance of the contract and the
-    /// fee must be zero.
-    DeleteOracle {
-        /// The owner of the oracle contract, who signs the transaction.
-        /// The owner wallet must be unlocked prior to this action.
-        owner_wallet: Address,
-
-        /// The address of the oracle contract.
-        oracle_address: Address,
-
-        /// The address of the basic account that receives the deposit.
-        recipient: Address,
-
-        #[clap(flatten)]
-        tx_commons: TxCommonWithValue,
     },
 }
 
@@ -1280,40 +1263,6 @@ impl HandleSubcommand for TransactionCommand {
                             new_owner,
                             tx_commons.fee,
                             tx_commons.validity_start_height,
-                        )
-                        .await?;
-                    println!("{txid:#?}");
-                }
-            }
-            TransactionCommand::DeleteOracle {
-                owner_wallet,
-                oracle_address,
-                recipient,
-                tx_commons,
-            } => {
-                if tx_commons.common_tx_fields.dry {
-                    let tx = client
-                        .consensus
-                        .create_delete_oracle_transaction(
-                            owner_wallet,
-                            oracle_address,
-                            recipient,
-                            tx_commons.value,
-                            tx_commons.common_tx_fields.fee,
-                            tx_commons.common_tx_fields.validity_start_height,
-                        )
-                        .await?;
-                    println!("{tx:#?}");
-                } else {
-                    let txid = client
-                        .consensus
-                        .send_delete_oracle_transaction(
-                            owner_wallet,
-                            oracle_address,
-                            recipient,
-                            tx_commons.value,
-                            tx_commons.common_tx_fields.fee,
-                            tx_commons.common_tx_fields.validity_start_height,
                         )
                         .await?;
                     println!("{txid:#?}");

@@ -172,48 +172,27 @@ fn oracle_signaling_transactions_are_rejected_when_data_is_altered() {
     );
 }
 
+/// An oracle's deposit stays locked: no transaction may send from it.
 #[test]
-fn it_can_create_oracle_delete_transactions() {
+fn it_refuses_transactions_from_an_oracle() {
     let owner = key_pair(OWNER_PRIVATE_KEY);
-    let value = Coin::from_u64_unchecked(1_000);
-
-    let tx = TransactionBuilder::new_delete_oracle(
-        &owner,
-        contract_address(),
-        recipient_address(),
-        value,
-        Coin::ZERO,
-        1,
-        NETWORK_ID,
-    )
-    .unwrap();
-
-    let mut expected = Transaction::new_extended(
+    let mut tx = Transaction::new_extended(
         contract_address(),
         AccountType::Oracle,
         vec![],
         recipient_address(),
         AccountType::Basic,
         vec![],
-        value,
+        Coin::from_u64_unchecked(1_000),
         Coin::ZERO,
         1,
         NETWORK_ID,
     );
-    expected.proof = sign(&owner, &expected).serialize_to_vec();
-    assert_eq!(tx, expected);
-    assert_eq!(tx.verify(NETWORK_ID, PROTOCOL_VERSION), Ok(()));
-
-    let result = TransactionBuilder::new_delete_oracle(
-        &owner,
-        contract_address(),
-        recipient_address(),
-        Coin::ZERO,
-        Coin::ZERO,
-        1,
-        NETWORK_ID,
+    tx.proof = sign(&owner, &tx).serialize_to_vec();
+    assert_eq!(
+        tx.verify(NETWORK_ID, PROTOCOL_VERSION),
+        Err(TransactionError::InvalidForSender)
     );
-    assert!(matches!(result, Err(TransactionBuilderError::InvalidValue)));
 }
 
 #[test]

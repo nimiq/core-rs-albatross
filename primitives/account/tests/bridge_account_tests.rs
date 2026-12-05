@@ -14,7 +14,7 @@ use nimiq_primitives::{
 };
 use nimiq_serde::Serialize;
 use nimiq_test_log::test;
-use nimiq_test_utils::accounts_revert::TestCommitRevert;
+use nimiq_test_utils::{accounts_revert::TestCommitRevert, bridge::put_oracle_slots};
 use nimiq_transaction::{
     account::{
         bridge_contract::OutgoingBridgeTransactionData,
@@ -143,23 +143,22 @@ fn first_write_path() -> MerklePath<Blake2bHash> {
     MerklePath::from_sibling_hashes(vec![Blake2bHash::default()], vec![true])
 }
 
-/// Build an oracle whose first state-hash is derived from `burn_data`.
-/// oracle.hashes[0] = zero.digest(Blake2b(burn_data))
-fn make_single_state_oracle(burn_data: &[u8]) -> OracleContract {
-    let leaf = record_leaf(burn_data);
-    let zero = leaf.zero_of_same_type();
-    let hash_0 = zero.digest(&leaf);
-    let hash_count: u16 = 10;
-    let mut hashes = vec![zero; hash_count as usize];
-    hashes[0] = hash_0;
+/// Build an oracle whose first state-hash is derived from `burn_data`; its slots are
+/// `single_state_slots(burn_data)`.
+fn make_single_state_oracle(_burn_data: &[u8]) -> OracleContract {
     OracleContract {
         owner: Address::from([0x01u8; 20]),
         balance: Coin::from_u64_unchecked(1_000),
-        hash_count,
+        hash_count: 10,
         hash_algorithm: HashType::Blake2b,
-        hashes,
         latest_index: Some(0),
     }
+}
+
+/// The slots of `make_single_state_oracle(burn_data)`: slot 0 = zero.digest(Blake2b(burn_data)).
+fn single_state_slots(burn_data: &[u8]) -> Vec<AnyHash> {
+    let leaf = record_leaf(burn_data);
+    vec![leaf.zero_of_same_type().digest(&leaf)]
 }
 
 /// Build a signed outgoing bridge transaction.
@@ -337,6 +336,7 @@ fn bridge_create_success_with_matching_oracle() {
     let oracle = make_single_state_oracle(&burn_data);
 
     let test = TestCommitRevert::with_initial_state(&[(oracle_addr(), Account::Oracle(oracle))]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
 
     let creation_data = BridgeCreationData {
         owner: Address::from(&owner.public),
@@ -471,18 +471,16 @@ fn bridge_create_rejects_hash_type_mismatch_with_oracle() {
     };
     let zero = keccak_hash.zero_of_same_type();
     let hash_count: u16 = 5;
-    let mut hashes = vec![zero.clone(); hash_count as usize];
-    hashes[0] = zero.digest(&keccak_hash);
     let oracle = OracleContract {
         owner: Address::from([0x01u8; 20]),
         balance: Coin::from_u64_unchecked(1_000),
         hash_count,
         hash_algorithm: HashType::Keccak256,
-        hashes,
         latest_index: Some(0),
     };
 
     let test = TestCommitRevert::with_initial_state(&[(oracle_addr(), Account::Oracle(oracle))]);
+    put_oracle_slots(&test, &oracle_addr(), &[zero.digest(&keccak_hash)]);
 
     // Bridge ChainConfig uses Blake2b — mismatch with oracle's Keccak256
     let creation_data = BridgeCreationData {
@@ -532,7 +530,6 @@ fn bridge_create_checks_the_declared_algorithm_of_an_empty_oracle() {
             balance: Coin::from_u64_unchecked(1_000),
             hash_count: 5,
             hash_algorithm,
-            hashes: Vec::new(),
             latest_index: None,
         };
 
@@ -594,6 +591,7 @@ fn bridge_creation_rejects_a_program_that_needs_expected_values() {
         oracle_addr(),
         Account::Oracle(make_single_state_oracle(&burn_data)),
     )]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
 
     // A creation transaction, signed by its sender, for the standard program followed by `op`.
@@ -683,6 +681,7 @@ fn make_bridge_state(owner: &KeyPair) -> (TestCommitRevert, OracleContract) {
         (oracle_addr(), Account::Oracle(oracle.clone())),
         (bridge_addr(), Account::Bridge(bridge)),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
     (test, oracle)
 }
 
@@ -714,6 +713,7 @@ fn bridge_incoming_commit_revert_roundtrip() {
             }),
         ),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
 
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
     let tx = Transaction::new_extended(
@@ -766,6 +766,7 @@ fn setup_outgoing_env() -> (TestCommitRevert, KeyPair, Vec<u8>) {
             }),
         ),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
     (test, owner, burn_data)
 }
 
@@ -823,6 +824,7 @@ fn a_release_takes_its_fee_from_the_burned_amount() {
                 }),
             ),
         ]);
+        put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
         let accounts = [oracle_addr(), bridge_addr(), nimiq_target()];
         let supply_before = total_balance(&test, &accounts);
 
@@ -1005,6 +1007,7 @@ fn bridge_outgoing_rejects_nonce_gap() {
         (oracle_addr(), Account::Oracle(oracle)),
         (bridge_addr(), Account::Bridge(bridge)),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data_2));
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
     // No nonce=1 has been processed; submitting nonce=2 directly is a gap
     let tx = make_outgoing_tx(
@@ -1100,7 +1103,6 @@ fn bridge_outgoing_succeeds_with_wrapped_oracle_index() {
         balance: Coin::from_u64_unchecked(1_000),
         hash_count: 2,
         hash_algorithm: HashType::Blake2b,
-        hashes: vec![entry_2, entry_1],
         latest_index: Some(2),
     };
     let bridge = BridgeContract {
@@ -1115,6 +1117,7 @@ fn bridge_outgoing_succeeds_with_wrapped_oracle_index() {
         (oracle_addr(), Account::Oracle(oracle)),
         (bridge_addr(), Account::Bridge(bridge)),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &[entry_2, entry_1]);
 
     // Release against global oracle index 2 (== hash_count, i.e. past the wrap). The root
     // overwrote the entry of index 0, which is its left sibling.
@@ -1197,8 +1200,8 @@ fn a_release_that_would_verify_but_for_its_tree_depth_is_refused() {
         .digest(&siblings[0])
         .digest(&siblings[1]);
     let zero = root.zero_of_same_type();
-    let mut oracle = make_single_state_oracle(&burn_data);
-    oracle.hashes[0] = zero.digest(&root);
+    let oracle = make_single_state_oracle(&burn_data);
+    let slot_0 = zero.digest(&root);
     let path = blake2b_path(&[(&siblings[0], false), (&siblings[1], false), (&zero, true)]);
 
     let bridge_allowing = |max_proof_depth| BridgeContract {
@@ -1209,13 +1212,15 @@ fn a_release_that_would_verify_but_for_its_tree_depth_is_refused() {
         ..bridge_with(&oracle_addr(), &owner)
     };
     let env = |max_proof_depth| {
-        TestCommitRevert::with_initial_state(&[
+        let test = TestCommitRevert::with_initial_state(&[
             (oracle_addr(), Account::Oracle(oracle.clone())),
             (
                 bridge_addr(),
                 Account::Bridge(bridge_allowing(max_proof_depth)),
             ),
-        ])
+        ]);
+        put_oracle_slots(&test, &oracle_addr(), std::slice::from_ref(&slot_0));
+        test
     };
     let release = make_outgoing_tx_with_path(
         &bridge_addr(),
@@ -1244,7 +1249,7 @@ fn a_release_that_would_verify_but_for_its_tree_depth_is_refused() {
     assert_eq!(nonce, 0);
     assert!(
         matches!(
-            bridge_allowing(1).verify_burn_proof(&oracle, &proof),
+            bridge_allowing(1).verify_burn_proof(&oracle, &slot_0, &proof),
             Err(BurnProofError::TooDeep {
                 depth: 2,
                 max_depth: 1
@@ -1274,14 +1279,14 @@ fn a_release_that_would_verify_but_for_its_tree_depth_is_refused() {
         ..proof
     };
     assert!(matches!(
-        bridge_allowing(1).verify_burn_proof(&oracle, &unfoldable),
+        bridge_allowing(1).verify_burn_proof(&oracle, &slot_0, &unfoldable),
         Err(BurnProofError::TooDeep {
             depth: 2,
             max_depth: 1
         })
     ));
     assert!(matches!(
-        bridge_allowing(2).verify_burn_proof(&oracle, &unfoldable),
+        bridge_allowing(2).verify_burn_proof(&oracle, &slot_0, &unfoldable),
         Err(BurnProofError::SlotMismatch(0))
     ));
 }
@@ -1397,6 +1402,11 @@ fn a_bridge_drained_to_zero_takes_locks_and_releases_again() {
             }),
         ),
     ]);
+    put_oracle_slots(
+        &test,
+        &oracle_addr(),
+        &multi_root_slots(&[&everything, &next]),
+    );
     let drain = || {
         make_outgoing_tx(
             &bridge_addr(),
@@ -1540,7 +1550,6 @@ fn make_oracle_with_owner(owner: &KeyPair) -> OracleContract {
         balance: Coin::from_u64_unchecked(1_000),
         hash_count: 10,
         hash_algorithm: HashType::Blake2b,
-        hashes: Vec::new(),
         latest_index: None,
     }
 }
@@ -1860,7 +1869,6 @@ fn make_empty_oracle(owner: &KeyPair, hash_count: u16) -> OracleContract {
         balance: Coin::from_u64_unchecked(1_000),
         hash_count,
         hash_algorithm: HashType::Blake2b,
-        hashes: Vec::new(),
         latest_index: None,
     }
 }
@@ -1871,9 +1879,10 @@ fn make_oracle_update_tx(owner: &KeyPair, hashes: Vec<AnyHash>) -> Transaction {
         hashes,
         proof: SignatureProof::default(),
     };
+    // The owner's basic account sends it, as the relayer does: an oracle sends nothing.
     let mut tx = Transaction::new_signaling(
-        oracle_addr(),
-        AccountType::Oracle,
+        Address::from(&owner.public),
+        AccountType::Basic,
         oracle_addr(),
         AccountType::Oracle,
         Coin::ZERO,
@@ -1887,8 +1896,7 @@ fn make_oracle_update_tx(owner: &KeyPair, hashes: Vec<AnyHash>) -> Transaction {
     tx.recipient_data =
         IncomingOracleTransactionData::set_signature_on_data(&tx.recipient_data, proof)
             .expect("failed to set signature on data");
-    // Sender and recipient are both the oracle, so the outgoing path runs too and reads
-    // `transaction.proof`. It is signed over the finalized content, as the relayer does.
+    // The sender's proof is signed over the finalized content.
     let sender_proof =
         SignatureProof::from_ed25519(owner.public, owner.sign(&tx.serialize_content()));
     tx.proof = sender_proof.serialize_to_vec();
@@ -2034,7 +2042,6 @@ fn a_release_whose_oracle_slot_was_overwritten_succeeds_with_one_more_node() {
         balance: Coin::from_u64_unchecked(1_000),
         hash_count: 2,
         hash_algorithm: HashType::Blake2b,
-        hashes: vec![entry_2, entry_1], // ring positions 0 and 1 hold indices 2 and 1
         latest_index: Some(2),
     };
     assert_eq!(oracle.earliest_index(), Some(1));
@@ -2045,6 +2052,8 @@ fn a_release_whose_oracle_slot_was_overwritten_succeeds_with_one_more_node() {
             Account::Bridge(bridge_with(&oracle_addr(), &owner)),
         ),
     ]);
+    // Ring positions 0 and 1 hold indices 2 and 1.
+    put_oracle_slots(&test, &oracle_addr(), &[entry_2.clone(), entry_1]);
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
 
     // The proof the user originally built against index 0. It ends in index 0's entry, which slot
@@ -2079,7 +2088,7 @@ fn a_release_whose_oracle_slot_was_overwritten_succeeds_with_one_more_node() {
         oracle_state_index: 2,
     };
     assert!(bridge_with(&oracle_addr(), &owner)
-        .verify_burn_proof(&oracle, &fresh_proof)
+        .verify_burn_proof(&oracle, &entry_2, &fresh_proof)
         .is_ok());
 
     // The original proof, extended by the root written to its slot since, still releases.
@@ -2190,6 +2199,7 @@ fn releases_fail_closed_when_the_oracle_contract_is_gone_and_recover_when_it_ret
             Account::Bridge(bridge_with(&oracle_addr(), &owner)),
         ),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
     let receipts = test
         .commit_and_test(&[release()], &[], &bs, &mut BlockLogger::empty())
         .expect("release must commit once a valid oracle exists");
@@ -2234,13 +2244,15 @@ fn env_with_attested_burn(
         chain_config: chain_config(),
         transaction_count: 0,
     };
-    TestCommitRevert::with_initial_state(&[
+    let test = TestCommitRevert::with_initial_state(&[
         (
             oracle_addr(),
             Account::Oracle(make_single_state_oracle(burn_data)),
         ),
         (bridge_addr(), Account::Bridge(bridge)),
-    ])
+    ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(burn_data));
+    test
 }
 
 /// A compromised oracle owner attests a burn that never happened. The loss is real — that is
@@ -2457,30 +2469,33 @@ fn second_target() -> Address {
 
 /// An oracle that attested one root per update: global index `i` commits to `burns[i]`'s leaf in a
 /// slot of its own, so a release for that burn verifies against index `i` with `first_write_path`.
+/// Its slots are `multi_root_slots(burns)`.
 fn make_multi_root_oracle(burns: &[&[u8]]) -> OracleContract {
     assert!(!burns.is_empty());
     let hash_count: u16 = 10;
     assert!(burns.len() <= hash_count as usize);
-    let leaves: Vec<AnyHash> = burns.iter().map(|burn| record_leaf(burn)).collect();
-    let zero = leaves[0].zero_of_same_type();
-
-    let mut hashes = vec![zero; hash_count as usize];
-    for (index, leaf) in leaves.iter().enumerate() {
-        hashes[index] = hashes[index].digest(leaf);
-    }
-
     OracleContract {
         owner: Address::from([0x01u8; 20]),
         balance: Coin::from_u64_unchecked(1_000),
         hash_count,
         hash_algorithm: HashType::Blake2b,
-        hashes,
-        latest_index: Some(leaves.len() as u64 - 1),
+        latest_index: Some(burns.len() as u64 - 1),
     }
 }
 
+/// The slots of `make_multi_root_oracle(burns)`: slot `i` holds `H(0 || leaf(burns[i]))`.
+fn multi_root_slots(burns: &[&[u8]]) -> Vec<AnyHash> {
+    burns
+        .iter()
+        .map(|burn| {
+            let leaf = record_leaf(burn);
+            leaf.zero_of_same_type().digest(&leaf)
+        })
+        .collect()
+}
+
 fn env_with_multi_root_oracle(burns: &[&[u8]], owner: &KeyPair) -> TestCommitRevert {
-    TestCommitRevert::with_initial_state(&[
+    let test = TestCommitRevert::with_initial_state(&[
         (
             oracle_addr(),
             Account::Oracle(make_multi_root_oracle(burns)),
@@ -2489,7 +2504,9 @@ fn env_with_multi_root_oracle(burns: &[&[u8]], owner: &KeyPair) -> TestCommitRev
             bridge_addr(),
             Account::Bridge(bridge_with(&oracle_addr(), owner)),
         ),
-    ])
+    ]);
+    put_oracle_slots(&test, &oracle_addr(), &multi_root_slots(burns));
+    test
 }
 
 /// A burn payload declaring a zero amount is refused. Paying out nothing would still consume the
@@ -2760,7 +2777,7 @@ fn a_release_beyond_the_remaining_balance_is_refused_without_partial_payout() {
         transaction_count: 0,
     };
     let env = |bridge_balance: u64| {
-        TestCommitRevert::with_initial_state(&[
+        let test = TestCommitRevert::with_initial_state(&[
             (
                 oracle_addr(),
                 Account::Oracle(make_multi_root_oracle(&[&first, &second])),
@@ -2769,7 +2786,9 @@ fn a_release_beyond_the_remaining_balance_is_refused_without_partial_payout() {
                 bridge_addr(),
                 Account::Bridge(bridge_holding(bridge_balance)),
             ),
-        ])
+        ]);
+        put_oracle_slots(&test, &oracle_addr(), &multi_root_slots(&[&first, &second]));
+        test
     };
 
     // Measured against what the bridge holds: one luna short and the release is refused outright,
@@ -2858,6 +2877,7 @@ fn a_bridge_holding_the_value_but_not_the_fee_refuses_the_release() {
         ),
         (bridge_addr(), Account::Bridge(short_bridge.clone())),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
 
     let tx = make_outgoing_tx_with_fee(
@@ -2911,6 +2931,7 @@ fn a_failing_release_is_invalid_and_never_debits_the_bridge() {
         ),
         (bridge_addr(), Account::Bridge(bridge.clone())),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn_data));
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
     let unwritten_index = || AccountError::InvalidTransaction(TransactionError::InvalidData);
 
@@ -3035,6 +3056,7 @@ fn a_release_against_a_bridge_whose_program_wraps_the_program_counter_is_rejecte
             ),
             (bridge_addr(), Account::Bridge(bridge_before.clone())),
         ]);
+        put_oracle_slots(&test, &oracle_addr(), &single_state_slots(&burn));
         // Well-formed and correctly signed, so it clears the signature check and reaches the VM.
         let tx = make_outgoing_tx(
             &bridge_addr(),
@@ -3196,6 +3218,7 @@ fn the_mempool_admits_a_release_only_if_it_would_succeed() {
         ),
         (bridge_addr(), Account::Bridge(short)),
     ]);
+    put_oracle_slots(&short_test, &oracle_addr(), &multi_root_slots(&[&burn]));
     assert_eq!(
         reserve(
             &short_test,
@@ -3329,6 +3352,7 @@ fn the_mempool_bounds_pending_releases_by_what_the_bridge_holds() {
             }),
         ),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &multi_root_slots(&[&first, &second]));
 
     let mut reserved = ReservedBalance::new(bridge_addr());
     let with_fee = make_outgoing_tx_with_fee(

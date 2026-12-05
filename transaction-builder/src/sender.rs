@@ -24,9 +24,6 @@ pub enum Sender {
     Staking {
         data: OutgoingStakingTransactionData,
     },
-    Oracle {
-        address: Address,
-    },
     Bridge {
         address: Address,
         data: OutgoingBridgeTransactionData,
@@ -50,11 +47,6 @@ impl Sender {
         StakingSenderBuilder::new()
     }
 
-    /// Creates a sender that withdraws the deposit of the oracle contract at `address`.
-    pub fn new_oracle(address: Address) -> Self {
-        Sender::Oracle { address }
-    }
-
     /// Creates a sender that releases funds from the bridge contract at `address` against the
     /// given `burn_proof`. The burn proof still has to be signed using a [`BridgeProofBuilder`].
     ///
@@ -75,7 +67,6 @@ impl Sender {
             Sender::Htlc { .. } => AccountType::HTLC,
             Sender::Vesting { .. } => AccountType::Vesting,
             Sender::Staking { .. } => AccountType::Staking,
-            Sender::Oracle { .. } => AccountType::Oracle,
             Sender::Bridge { .. } => AccountType::Bridge,
         }
     }
@@ -86,7 +77,6 @@ impl Sender {
             Sender::Basic { address }
             | Sender::Htlc { address }
             | Sender::Vesting { address }
-            | Sender::Oracle { address }
             | Sender::Bridge { address, .. } => address.clone(),
             Sender::Staking { .. } => Policy::STAKING_CONTRACT_ADDRESS,
         }
@@ -95,10 +85,7 @@ impl Sender {
     /// Returns the data field for the transaction.
     pub fn data(&self) -> Vec<u8> {
         match self {
-            Sender::Basic { .. }
-            | Sender::Htlc { .. }
-            | Sender::Vesting { .. }
-            | Sender::Oracle { .. } => vec![],
+            Sender::Basic { .. } | Sender::Htlc { .. } | Sender::Vesting { .. } => vec![],
             Sender::Staking { data } => data.serialize_to_vec(),
             Sender::Bridge { data, .. } => data.serialize_to_vec(),
         }

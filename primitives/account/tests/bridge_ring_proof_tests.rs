@@ -27,7 +27,10 @@ use nimiq_primitives::{
 };
 use nimiq_serde::Serialize;
 use nimiq_test_log::test;
-use nimiq_test_utils::accounts_revert::TestCommitRevert;
+use nimiq_test_utils::{
+    accounts_revert::TestCommitRevert,
+    bridge::{oracle_slots, put_oracle_slots},
+};
 use nimiq_transaction::{
     account::{
         bridge_contract::OutgoingBridgeTransactionData,
@@ -220,7 +223,6 @@ impl Ring {
             balance: Coin::from_u64_unchecked(1_000),
             hash_count: HASH_COUNT,
             hash_algorithm: HashType::Blake2b,
-            hashes: Vec::new(),
             latest_index: None,
         };
         let accounts = TestCommitRevert::with_initial_state(&[(
@@ -313,12 +315,21 @@ impl Ring {
         levels
     }
 
+    /// The current value of every slot.
+    fn slots(&self) -> Vec<AnyHash> {
+        oracle_slots(&self.accounts, &oracle_addr(), &self.oracle)
+    }
+
     fn verify(
         &self,
         bridge: &BridgeContract,
         proof: &OutgoingTransaction,
     ) -> Result<(), BurnProofError> {
-        bridge.verify_burn_proof(&self.oracle, proof)
+        let slot_value = match self.oracle.slot_of_index(proof.oracle_state_index) {
+            Some(slot) => self.slots()[slot as usize].clone(),
+            None => zero(),
+        };
+        bridge.verify_burn_proof(&self.oracle, &slot_value, proof)
     }
 }
 
@@ -537,7 +548,7 @@ fn only_merkle_paths_are_accepted() {
     );
     assert_eq!(
         AnyHash::from(multi_proof.compute_root(vec![leaf_hash]).unwrap()),
-        ring.oracle.hashes[0],
+        ring.slots()[0],
     );
     let stack_proof = OutgoingTransaction {
         burn_transaction_data: record.clone(),
@@ -572,6 +583,7 @@ fn a_release_commits_after_rotations_and_reverts_exactly() {
         (oracle_addr(), Account::Oracle(ring.oracle.clone())),
         (bridge_addr(), Account::Bridge(bridge(64))),
     ]);
+    put_oracle_slots(&accounts, &oracle_addr(), &ring.slots());
     let block_state = BlockState::new(1, 1, Policy::max_supported_version());
 
     let release = |levels: &[(AnyHash, bool)]| {

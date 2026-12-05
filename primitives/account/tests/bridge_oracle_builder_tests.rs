@@ -8,7 +8,11 @@ use nimiq_account::{
 };
 use nimiq_hash::{Blake2bHash, Blake2bHasher, HashOutput, Hasher};
 use nimiq_keys::{Address, KeyPair};
-use nimiq_primitives::{coin::Coin, networks::NetworkId, policy::upgrades};
+use nimiq_primitives::{
+    coin::Coin,
+    networks::NetworkId,
+    policy::{upgrades, Policy},
+};
 use nimiq_test_log::test;
 use nimiq_test_utils::accounts_revert::TestCommitRevert;
 use nimiq_transaction::{
@@ -80,11 +84,13 @@ fn built_oracle_transactions_are_accepted() {
     let payer = KeyPair::generate_default_csprng();
     let owner = KeyPair::generate_default_csprng();
     let new_owner = KeyPair::generate_default_csprng();
-    let recipient = Address::from([0x42u8; 20]);
-    let deposit = coin(1_000);
+    let deposit = coin(4 * Policy::ORACLE_SLOT_DEPOSIT);
     let fee = coin(10);
 
-    let test = TestCommitRevert::with_initial_state(&[(Address::from(&payer), basic(10_000))]);
+    let test = TestCommitRevert::with_initial_state(&[(
+        Address::from(&payer),
+        basic(4 * Policy::ORACLE_SLOT_DEPOSIT + 10_000),
+    )]);
 
     let create = TransactionBuilder::new_create_oracle(
         &payer,
@@ -147,29 +153,11 @@ fn built_oracle_transactions_are_accepted() {
     );
     assert_eq!(oracle(&test, &oracle_address).latest_index, Some(2));
 
-    commit(
-        &test,
-        TransactionBuilder::new_delete_oracle(
-            &new_owner,
-            oracle_address.clone(),
-            recipient.clone(),
-            deposit,
-            Coin::ZERO,
-            1,
-            NETWORK_ID,
-        )
-        .unwrap(),
-    );
-    assert_eq!(test.get_complete(&recipient, None).balance(), deposit);
-    assert!(matches!(
-        test.get_complete(&oracle_address, None),
-        Account::Basic(_)
-    ));
-
-    // The payer paid the deposit and four fees.
+    // The deposit stays locked in the oracle, and the payer paid it and four fees.
+    assert_eq!(oracle(&test, &oracle_address).balance, deposit);
     assert_eq!(
         test.get_complete(&Address::from(&payer), None).balance(),
-        coin(10_000 - 1_000 - 4 * 10)
+        coin(10_000 - 4 * 10)
     );
 }
 
@@ -242,7 +230,6 @@ fn built_bridge_transactions_are_accepted() {
         balance: coin(1_000),
         hash_count: 4,
         hash_algorithm: HashType::Blake2b,
-        hashes: Vec::new(),
         latest_index: None,
     };
     let bridge = BridgeContract {

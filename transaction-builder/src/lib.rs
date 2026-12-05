@@ -1729,9 +1729,11 @@ impl TransactionBuilder {
     ///
     ///  - `key_pair`:              The key pair used to sign the transaction and pay the fee.
     ///  - `owner`:                 The owner of the oracle contract.
-    ///  - `hash_count`:            The number of hashes that can be stored (ring buffer size).
+    ///  - `hash_count`:            The number of slots of the ring buffer, at most
+    ///                             `Policy::ORACLE_MAX_HASH_COUNT`.
     ///  - `hash_algorithm`:        The hash algorithm of every value the oracle stores.
-    ///  - `value`:                 Required deposit for the oracle contract.
+    ///  - `value`:                 The deposit, at least `hash_count` times
+    ///                             `Policy::ORACLE_SLOT_DEPOSIT`. It stays locked for good.
     ///  - `fee`:                   Transaction fee.
     ///  - `validity_start_height`: Block height from which this transaction is valid.
     ///  - `network_id`:            ID of network for which the transaction is meant.
@@ -1984,57 +1986,6 @@ impl TransactionBuilder {
                 let mut builder = builder.generate().unwrap().unwrap_basic();
                 builder.sign_with_key_pair(key_pair);
                 builder.generate().unwrap()
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    /// Creates a transaction that withdraws the deposit of an oracle contract, which deletes the
-    /// contract.
-    ///
-    /// # Arguments
-    ///
-    ///  - `owner_key_pair`:        The key pair of the oracle owner. The transaction is signed
-    ///                             using this key pair.
-    ///  - `oracle_address`:        The address of the oracle contract.
-    ///  - `recipient`:             The address of the basic account that receives the deposit.
-    ///  - `value`:                 The value to withdraw.
-    ///  - `fee`:                   Transaction fee. The fee is paid from the deposit.
-    ///  - `validity_start_height`: Block height from which this transaction is valid.
-    ///  - `network_id`:            ID of network for which the transaction is meant.
-    ///
-    /// # Returns
-    ///
-    /// The finalized transaction.
-    ///
-    /// # Note
-    ///
-    /// The oracle contract only accepts this transaction if `value` equals its full balance, which
-    /// means the `fee` must currently be zero.
-    ///
-    pub fn new_delete_oracle(
-        owner_key_pair: &KeyPair,
-        oracle_address: Address,
-        recipient: Address,
-        value: Coin,
-        fee: Coin,
-        validity_start_height: u32,
-        network_id: NetworkId,
-    ) -> Result<Transaction, TransactionBuilderError> {
-        let mut builder = Self::new();
-        builder
-            .with_sender(Sender::new_oracle(oracle_address))
-            .with_recipient(Recipient::new_basic(recipient))
-            .with_value(value)
-            .with_fee(fee)
-            .with_validity_start_height(validity_start_height)
-            .with_network_id(network_id);
-
-        let proof_builder = builder.generate()?;
-        match proof_builder {
-            TransactionProofBuilder::Basic(mut builder) => {
-                builder.sign_with_key_pair(owner_key_pair);
-                Ok(builder.generate().unwrap())
             }
             _ => unreachable!(),
         }
