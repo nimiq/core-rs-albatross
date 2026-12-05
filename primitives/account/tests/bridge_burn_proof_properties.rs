@@ -282,13 +282,17 @@ fn check_a_path_validates_only_for_its_own_leaf_and_slot(records: &[Vec<u8>], hi
         .map(|record| leaf(algorithm, record))
         .collect();
     let (ring, index) = history.write(&tree_root(&leaves));
-    let oracle = ring.contract(&Address([0x01; 20]), 1_000);
+    let oracle = ring.contract(&Address([0x01; 20]));
     let bridge = bridge(algorithm);
     let verify = |record: &[u8], levels: &[(AnyHash, bool)], at: u64| {
-        bridge.verify_burn_proof(&oracle, &burn_proof(record, path(algorithm, levels), at))
+        bridge.verify_burn_proof(
+            &oracle,
+            &ring.slot_value(at),
+            &burn_proof(record, path(algorithm, levels), at),
+        )
     };
     // Refused because the path does not end in the value of the slot of `index`.
-    let refused = |result: Result<AnyHash, BurnProofError>| match result {
+    let refused = |result: Result<(), BurnProofError>| match result {
         Err(BurnProofError::SlotMismatch(i)) => i == index,
         _ => false,
     };
@@ -308,9 +312,8 @@ fn check_a_path_validates_only_for_its_own_leaf_and_slot(records: &[Vec<u8>], hi
             .chain(buffer.clone())
             .collect();
         assert_eq!(&fold(&leaves[k], &levels), slot_value);
-        assert_eq!(
-            verify(record, &levels, index).ok().as_ref(),
-            Some(slot_value),
+        assert!(
+            verify(record, &levels, index).is_ok(),
             "record {k} with its own path"
         );
 
@@ -348,6 +351,7 @@ fn check_a_path_validates_only_for_its_own_leaf_and_slot(records: &[Vec<u8>], hi
         assert!(
             refused(bridge.verify_burn_proof(
                 &oracle,
+                &ring.slot_value(index),
                 &burn_proof(record, path(other_than(algorithm), &levels), index),
             )),
             "the path in another algorithm"
@@ -363,9 +367,8 @@ fn check_a_path_validates_only_for_its_own_leaf_and_slot(records: &[Vec<u8>], hi
                     "index {at} is not written yet"
                 );
             } else if &slots[ring.slot(at) as usize] == slot_value {
-                assert_eq!(
-                    result.ok().as_ref(),
-                    Some(slot_value),
+                assert!(
+                    result.is_ok(),
                     "index {at} of a slot holding the same value"
                 );
             } else {
@@ -411,7 +414,11 @@ fn check_a_single_record_trees_root_is_its_double_hashed_leaf(record: &[u8], his
     let verify = |root: &AnyHash, record: &[u8]| {
         let (ring, index) = history.write(root);
         let proof = burn_proof(record, path(algorithm, &ring.buffer_levels(index)), index);
-        bridge.verify_burn_proof(&ring.contract(&Address([0x01; 20]), 1_000), &proof)
+        bridge.verify_burn_proof(
+            &ring.contract(&Address([0x01; 20])),
+            &ring.slot_value(index),
+            &proof,
+        )
     };
     assert!(verify(&consensus_leaf, record).is_ok());
     assert!(matches!(
@@ -439,7 +446,8 @@ fn check_random_paths_never_panic_and_never_verify(
         .map(|(bytes, left)| (any_hash(path_algorithm, &bytes), left))
         .collect();
     let result = bridge(algorithm).verify_burn_proof(
-        &ring.contract(&Address([0x01; 20]), 1_000),
+        &ring.contract(&Address([0x01; 20])),
+        &ring.slot_value(index),
         &burn_proof(record, path(path_algorithm, &levels), index),
     );
     assert!(result.is_err());
@@ -470,7 +478,7 @@ fn check_edited_proofs_never_panic_and_pay_only_the_proven_record(
         .collect();
 
     let (ring, index) = history.write(&tree_root(&leaves));
-    let oracle = ring.contract(&Address([0x01; 20]), 1_000);
+    let oracle = ring.contract(&Address([0x01; 20]));
     let bridge = bridge(algorithm);
     let levels: Vec<_> = tree_levels(&leaves, k)
         .into_iter()
@@ -482,16 +490,23 @@ fn check_edited_proofs_never_panic_and_pay_only_the_proven_record(
     };
     let honest_release = release(honest.clone());
 
-    let mut chain = AccountsChain::new(&[
-        (ORACLE, Account::Oracle(oracle.clone())),
-        (BRIDGE, Account::Bridge(bridge.clone())),
-    ]);
+    let mut chain = AccountsChain::with_oracle_slots(
+        &[
+            (ORACLE, Account::Oracle(oracle.clone())),
+            (BRIDGE, Account::Bridge(bridge.clone())),
+        ],
+        &[(ORACLE, ring.slots())],
+    );
     let root = chain.root();
 
     for edits in mutants {
         let bytes = apply(&honest.serialize_to_vec(), edits);
         if let Ok(decoded) = OutgoingTransaction::deserialize_all(&bytes) {
-            let verified = bridge.verify_burn_proof(&oracle, &decoded);
+            let verified = bridge.verify_burn_proof(
+                &oracle,
+                &ring.slot_value(decoded.oracle_state_index),
+                &decoded,
+            );
             if verified.is_ok() {
                 assert_eq!(
                     decoded.burn_transaction_data, record,

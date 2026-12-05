@@ -779,10 +779,11 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<Blake2bHash, (), Self::Error>;
 
-    /// Returns a serialized transaction that withdraws the deposit of an oracle contract to
-    /// `recipient`, which deletes the contract. The transaction is signed by `owner_wallet`.
-    /// Note that in order for this transaction to be accepted, `value` must equal the full balance
-    /// of the contract, so `fee` must currently be zero.
+    /// Returns a serialized transaction that withdraws `value` of an oracle contract's deposit to
+    /// `recipient`. The transaction is signed by `owner_wallet`, and `fee` must be zero. A
+    /// withdrawal below the deposit closes the oracle, and each deletes at most 50 of its written
+    /// slots, so a large oracle is withdrawn in several transactions; the one that takes the last
+    /// of the balance deletes the contract.
     async fn create_delete_oracle_transaction(
         &self,
         owner_wallet: Address,

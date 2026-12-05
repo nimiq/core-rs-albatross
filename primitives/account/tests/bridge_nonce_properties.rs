@@ -160,13 +160,16 @@ impl Run {
             chain_config: chain_config(),
             transaction_count: 0,
         };
-        let chain = AccountsChain::new(&[
-            (
-                ORACLE,
-                Account::Oracle(BURNS.oracle.contract(&Address([0x01; 20]), 1_000)),
-            ),
-            (BRIDGE, Account::Bridge(bridge)),
-        ]);
+        let chain = AccountsChain::with_oracle_slots(
+            &[
+                (
+                    ORACLE,
+                    Account::Oracle(BURNS.oracle.contract(&Address([0x01; 20]))),
+                ),
+                (BRIDGE, Account::Bridge(bridge)),
+            ],
+            &[(ORACLE, BURNS.oracle.slots())],
+        );
         Run {
             chain,
             nonces: [0; TARGETS],

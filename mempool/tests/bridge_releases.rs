@@ -18,7 +18,7 @@ use nimiq_primitives::{
 };
 use nimiq_test_log::test;
 use nimiq_test_utils::bridge::{
-    blake2b, burn_proof, key, record_leaf, release_tx, BridgeChain, BRIDGE_DEPOSIT, ORACLE_DEPOSIT,
+    blake2b, burn_proof, key, oracle_deposit, record_leaf, release_tx, BridgeChain, BRIDGE_DEPOSIT,
     TARGET_KEY,
 };
 use nimiq_transaction::Transaction;
@@ -397,7 +397,7 @@ async fn the_mempool_evicts_a_release_once_its_oracle_is_withdrawn() {
         &chain.owner,
         chain.oracle.clone(),
         address(&chain.owner),
-        Coin::from_u64_unchecked(ORACLE_DEPOSIT),
+        Coin::from_u64_unchecked(oracle_deposit(10)),
         Coin::ZERO,
         chain.validity_start_height,
         chain.node.blockchain.read().network_id,

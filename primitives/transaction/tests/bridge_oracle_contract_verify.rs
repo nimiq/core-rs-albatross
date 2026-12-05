@@ -4,7 +4,10 @@ use common::for_each_protocol_version;
 use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
 use nimiq_primitives::{
-    account::AccountType, coin::Coin, networks::NetworkId, policy::upgrades,
+    account::AccountType,
+    coin::Coin,
+    networks::NetworkId,
+    policy::{upgrades, Policy},
     transaction::TransactionError,
 };
 use nimiq_serde::{Deserialize, Serialize};
@@ -51,7 +54,7 @@ fn oracle_creation_is_version_gated() {
         vec![],
         AccountType::Oracle,
         data.serialize_to_vec(),
-        1000.try_into().unwrap(),
+        data.deposit(),
         0.try_into().unwrap(),
         1,
         NetworkId::UnitAlbatross,
@@ -65,6 +68,77 @@ fn oracle_creation_is_version_gated() {
             assert_eq!(result, Ok(()));
         }
     });
+}
+
+/// Each slot can become a leaf of the accounts tree, so the creation deposits for every slot.
+#[test]
+fn oracle_creation_requires_a_deposit_per_slot() {
+    for hash_count in [1, 5, Policy::ORACLE_MAX_HASH_COUNT] {
+        let data = OracleCreationData {
+            owner: Address::from(&key_pair().public),
+            hash_count,
+            hash_algorithm: HashType::Sha512,
+        };
+        assert_eq!(
+            u64::from(data.deposit()),
+            u64::from(hash_count) * Policy::ORACLE_SLOT_DEPOSIT
+        );
+        let creation = |value: u64| {
+            Transaction::new_contract_creation(
+                Address::from([1u8; 20]),
+                AccountType::Basic,
+                vec![],
+                AccountType::Oracle,
+                data.serialize_to_vec(),
+                value.try_into().unwrap(),
+                0.try_into().unwrap(),
+                1,
+                NetworkId::UnitAlbatross,
+            )
+        };
+        let deposit = u64::from(data.deposit());
+        for (value, expected) in [
+            (1, Err(TransactionError::InvalidValue)),
+            (deposit - 1, Err(TransactionError::InvalidValue)),
+            (deposit, Ok(())),
+            (deposit + 1, Ok(())),
+        ] {
+            assert_eq!(
+                AccountType::verify_incoming_transaction(&creation(value), ACTIVATION),
+                expected,
+                "{hash_count} slots, {value} Luna"
+            );
+        }
+    }
+}
+
+/// A ring of more than `Policy::ORACLE_MAX_HASH_COUNT` slots is refused, whatever it deposits.
+#[test]
+fn oracle_creation_is_capped_in_slots() {
+    for hash_count in [Policy::ORACLE_MAX_HASH_COUNT + 1, u16::MAX] {
+        let data = OracleCreationData {
+            owner: Address::from(&key_pair().public),
+            hash_count,
+            hash_algorithm: HashType::Blake2b,
+        };
+        assert_eq!(data.verify(), Err(TransactionError::InvalidData));
+        let tx = Transaction::new_contract_creation(
+            Address::from([1u8; 20]),
+            AccountType::Basic,
+            vec![],
+            AccountType::Oracle,
+            data.serialize_to_vec(),
+            data.deposit(),
+            0.try_into().unwrap(),
+            1,
+            NetworkId::UnitAlbatross,
+        );
+        assert_eq!(
+            AccountType::verify_incoming_transaction(&tx, ACTIVATION),
+            Err(TransactionError::InvalidData),
+            "{hash_count} slots"
+        );
+    }
 }
 
 #[test]
