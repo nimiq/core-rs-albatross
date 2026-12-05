@@ -1,5 +1,9 @@
 use nimiq_keys::Address;
-use nimiq_primitives::{account::AccountType, policy::upgrades};
+use nimiq_primitives::{
+    account::AccountType,
+    coin::Coin,
+    policy::{upgrades, Policy},
+};
 use nimiq_serde::{Deserialize, DeserializeError, Serialize};
 
 use crate::{
@@ -44,6 +48,15 @@ impl AccountTransactionVerification for OracleContractVerifier {
 
             let data = CreationTransactionData::parse(transaction)?;
             data.verify()?;
+
+            if transaction.value < data.deposit() {
+                warn!(
+                    "Oracle deposit below {} Luna per slot. The offending transaction is the following:\n{:?}",
+                    Policy::ORACLE_SLOT_DEPOSIT,
+                    transaction
+                );
+                return Err(TransactionError::InvalidValue);
+            }
         } else if transaction.flags.contains(TransactionFlags::SIGNALING) {
             // Signaling transaction for updates or owner changes
             let data = IncomingOracleTransactionData::parse(transaction)?;
@@ -101,7 +114,8 @@ impl AccountTransactionVerification for OracleContractVerifier {
 pub struct CreationTransactionData {
     /// The owner of the contract, the only address that can interact with it.
     pub owner: Address,
-    /// The number of hashes that can be stored. This determines the required deposit.
+    /// The number of slots of the ring buffer, from 1 to `Policy::ORACLE_MAX_HASH_COUNT`. The
+    /// creation must deposit `hash_count` times `Policy::ORACLE_SLOT_DEPOSIT`.
     pub hash_count: u16,
     /// The hash algorithm of every value the contract stores. It is fixed at creation so that
     /// a contract relying on the oracle, such as a bridge, can check it before the first update.
@@ -117,9 +131,22 @@ impl CreationTransactionData {
         Self::parse_data(&transaction.recipient_data)
     }
 
+    /// The deposit the creation must make, at least.
+    pub fn deposit(&self) -> Coin {
+        Coin::from_u64_unchecked(u64::from(self.hash_count) * Policy::ORACLE_SLOT_DEPOSIT)
+    }
+
     pub fn verify(&self) -> Result<(), TransactionError> {
         if self.hash_count == 0 {
             warn!("Invalid creation data: hash_count may not be zero");
+            return Err(TransactionError::InvalidData);
+        }
+        if self.hash_count > Policy::ORACLE_MAX_HASH_COUNT {
+            warn!(
+                "Invalid creation data: hash_count {} is above the maximum of {}",
+                self.hash_count,
+                Policy::ORACLE_MAX_HASH_COUNT
+            );
             return Err(TransactionError::InvalidData);
         }
         Ok(())

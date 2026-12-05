@@ -26,6 +26,8 @@ pub use store::BridgeContractStoreWrite;
 pub use store::BridgeNonce;
 use thiserror::Error;
 
+#[cfg(feature = "interaction-traits")]
+use crate::account::oracle_contract::OracleContractStore;
 use crate::{account::oracle_contract::OracleContract, convert_receipt, AccountReceipt};
 #[cfg(feature = "interaction-traits")]
 use crate::{
@@ -89,7 +91,8 @@ impl BridgeContract {
         stored_nonce(data_store, address)
     }
 
-    /// Checks that `burn_proof` proves its burn record against `oracle`, the bridge's oracle.
+    /// Checks that `burn_proof` proves its burn record against `oracle`, the bridge's oracle, whose
+    /// slot `oracle.slot_of_index(burn_proof.oracle_state_index)` currently holds `slot_value`.
     ///
     /// The oracle has `n` slots (`hash_count`). Its write at index `i` stores the root `r_i` of a
     /// record tree in slot `i mod n`, replacing the slot's value `s` with `H(s ++ r_i)`; a slot
@@ -108,13 +111,12 @@ impl BridgeContract {
     /// is appended, and each later write to the slot adds one more node. A proof never expires:
     /// `max_proof_depth` bounds only part 1, because parts 2 and 3 have exactly
     /// `1 + slot_rewrites_since(i)` nodes, a number the oracle fixes.
-    ///
-    /// Returns the slot's value, which the proof ends in.
     pub fn verify_burn_proof(
         &self,
         oracle: &OracleContract,
+        slot_value: &AnyHash,
         burn_proof: &OutgoingTransaction,
-    ) -> Result<AnyHash, BurnProofError> {
+    ) -> Result<(), BurnProofError> {
         match burn_proof.merkle_proof {
             AnyMerkleProof::Blake2bPath(_)
             | AnyMerkleProof::Sha256Path(_)
@@ -125,8 +127,8 @@ impl BridgeContract {
         }
 
         let index = burn_proof.oracle_state_index;
-        let slot_value = oracle
-            .get_hash_at_index(index)
+        oracle
+            .slot_of_index(index)
             .ok_or(BurnProofError::UnwrittenIndex(index))?;
 
         // A prover who names an older index of the same slot is credited more slot levels, but
@@ -156,7 +158,7 @@ impl BridgeContract {
             return Err(BurnProofError::SlotMismatch(index));
         }
 
-        Ok(root)
+        Ok(())
     }
 
     /// Checks that `burn`, a record parsed by the validation program, may be released by this
@@ -233,6 +235,14 @@ trait ReleaseState {
 
     /// The account at `address`, if there is one.
     fn account(&self, address: &Address) -> Result<Option<Account>, AccountError>;
+
+    /// The current value of `slot` of `oracle`, the account at `address`.
+    fn oracle_slot(
+        &self,
+        address: &Address,
+        oracle: &OracleContract,
+        slot: u16,
+    ) -> Result<AnyHash, AccountError>;
 }
 
 /// The mempool checks releases against this state, also while the node is still syncing its
@@ -248,6 +258,18 @@ impl ReleaseState for DataStoreRead<'_, '_, '_, '_> {
         self.try_get_global(&KeyNibbles::from(address))
             .map_err(not_synced)
     }
+
+    fn oracle_slot(
+        &self,
+        address: &Address,
+        oracle: &OracleContract,
+        slot: u16,
+    ) -> Result<AnyHash, AccountError> {
+        let value = self
+            .try_get_global(&OracleContractStore::global_slot_key(address, slot))
+            .map_err(not_synced)?;
+        Ok(value.unwrap_or_else(|| oracle.hash_algorithm.zero()))
+    }
 }
 
 /// Blocks are applied to a complete tree only (`Accounts::commit_batch` asserts it).
@@ -261,6 +283,16 @@ impl ReleaseState for DataStoreWrite<'_, '_, '_, '_, '_> {
 
     fn account(&self, address: &Address) -> Result<Option<Account>, AccountError> {
         Ok(self.get_global(&KeyNibbles::from(address)))
+    }
+
+    fn oracle_slot(
+        &self,
+        address: &Address,
+        oracle: &OracleContract,
+        slot: u16,
+    ) -> Result<AnyHash, AccountError> {
+        let value = self.get_global(&OracleContractStore::global_slot_key(address, slot));
+        Ok(value.unwrap_or_else(|| oracle.hash_algorithm.zero()))
     }
 }
 
@@ -295,7 +327,8 @@ impl BridgeContract {
     }
 
     /// The bridge's oracle as `data_store`'s state holds it. Pending releases are checked against
-    /// it with [`Self::reserve_pending_release`], so that one read serves all of them.
+    /// it with [`Self::reserve_pending_release`], so that one read of the account serves all of
+    /// them; each reads only its own slot.
     pub fn oracle(&self, data_store: &DataStoreRead) -> Result<OracleContract, AccountError> {
         self.read_oracle(data_store)
     }
@@ -329,7 +362,11 @@ impl BridgeContract {
         data_store: &DataStoreRead,
     ) -> Result<(), AccountError> {
         self.check_nonce(&release.target, release.nonce, data_store)?;
-        if oracle.get_hash_at_index(release.oracle_state_index) != Some(&release.slot_value) {
+        let slot_value = match oracle.slot_of_index(release.oracle_state_index) {
+            Some(slot) => Some(data_store.oracle_slot(&self.oracle_address, oracle, slot)?),
+            None => None,
+        };
+        if slot_value.as_ref() != Some(&release.slot_value) {
             log::debug!(
                 index = release.oracle_state_index,
                 "The oracle slot of a pending release has changed"
@@ -380,14 +417,14 @@ impl BridgeContract {
         Ok(())
     }
 
-    /// The bridge's oracle, which must exist.
+    /// The bridge's oracle, which must exist and be open: a withdrawal closes an oracle for good.
     fn read_oracle(&self, state: &impl ReleaseState) -> Result<OracleContract, AccountError> {
         match state.account(&self.oracle_address)? {
-            Some(Account::Oracle(oracle)) => Ok(oracle),
+            Some(Account::Oracle(oracle)) if oracle.is_open() => Ok(oracle),
             _ => {
                 log::debug!(
                     oracle_address = %self.oracle_address,
-                    "Oracle contract not found or invalid",
+                    "Oracle contract not found, invalid or withdrawn",
                 );
                 Err(AccountError::InvalidForSender)
             }
@@ -471,9 +508,13 @@ impl BridgeContract {
         let oracle = self.read_oracle(state)?;
 
         // The proof must end in the current value of the oracle slot that the relayer's root was
-        // written to.
-        let slot_value = self
-            .verify_burn_proof(&oracle, &release.burn_proof)
+        // written to. An unwritten index has no slot to read; `verify_burn_proof` refuses it.
+        let index = release.burn_proof.oracle_state_index;
+        let slot_value = match oracle.slot_of_index(index) {
+            Some(slot) => state.oracle_slot(&self.oracle_address, &oracle, slot)?,
+            None => oracle.hash_algorithm.zero(),
+        };
+        self.verify_burn_proof(&oracle, &slot_value, &release.burn_proof)
             .map_err(|error| {
                 log::debug!(%error, "Invalid burn proof");
                 match error {
@@ -542,7 +583,14 @@ fn validate_oracle_hash_compatibility(
 
     // Extract oracle contract if it exists
     let oracle = match oracle_account {
-        Some(Account::Oracle(oracle)) => oracle,
+        Some(Account::Oracle(oracle)) if oracle.is_open() => oracle,
+        Some(Account::Oracle(_)) => {
+            log::warn!(
+                %oracle_address,
+                "Bridge creation failed: the oracle contract is being withdrawn"
+            );
+            return Err(AccountError::InvalidForRecipient);
+        }
         Some(_) => {
             log::warn!(
                 %oracle_address,

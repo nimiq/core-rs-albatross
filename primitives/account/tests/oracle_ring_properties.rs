@@ -34,7 +34,6 @@ use nimiq_transaction::{
 use proptest::{collection::vec, prelude::*};
 
 const ORACLE: Address = Address([0x0E; 20]);
-const ORACLE_DEPOSIT: u64 = 1_000;
 const RELAYER_FUNDS: u64 = 1_000_000;
 /// The relayer pays this for every update, also for one the oracle refuses.
 const FEE: u64 = 3;
@@ -136,7 +135,7 @@ impl Run {
         let chain = AccountsChain::new(&[
             (
                 ORACLE,
-                Account::Oracle(ring.contract(&Address::from(&owner.public), ORACLE_DEPOSIT)),
+                Account::Oracle(ring.contract(&Address::from(&owner.public))),
             ),
             (
                 funds_address(),
@@ -267,9 +266,13 @@ impl Run {
         let Account::Oracle(oracle) = self.chain.account(&ORACLE) else {
             panic!("the oracle must stay an oracle");
         };
-        self.ring.assert_held_by(&oracle);
+        self.ring
+            .assert_held_by(self.chain.accounts(), &ORACLE, &oracle);
         assert_eq!(oracle.owner, Address::from(&self.owner.public));
-        assert_eq!(oracle.balance, Coin::from_u64_unchecked(ORACLE_DEPOSIT));
+        assert_eq!(
+            oracle.balance,
+            Coin::from_u64_unchecked(self.ring.deposit())
+        );
 
         let updates: usize = self.applied.iter().map(|effect| effect.transactions).sum();
         assert_eq!(
