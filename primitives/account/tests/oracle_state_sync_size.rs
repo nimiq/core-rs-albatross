@@ -268,3 +268,71 @@ fn a_block_of_updates_to_full_oracles_stays_small() {
     // a 4.26 MB diff.
     assert!(diff_size < 3 * tx_bytes, "the diff is {diff_size} B");
 }
+
+/// A node serving state sync sends fewer items than asked for when they would not fit a response,
+/// and the requester accepts the shorter chunk.
+#[test]
+fn a_chunk_over_its_byte_budget_has_fewer_items_and_still_verifies() {
+    let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+    let accounts = Accounts::new(env.clone());
+    let addresses: Vec<Address> = (0..300u16)
+        .map(|i| {
+            let mut address = [0u8; 20];
+            address[..2].copy_from_slice(&i.to_be_bytes());
+            Address(address)
+        })
+        .collect();
+    {
+        let mut raw = env.write_transaction();
+        let mut txn: WriteTransactionProxy = (&mut raw).into();
+        for address in &addresses {
+            accounts
+                .tree
+                .put(
+                    &mut txn,
+                    &KeyNibbles::from(address),
+                    Account::Basic(BasicAccount {
+                        balance: Coin::from_u64_unchecked(1),
+                    }),
+                )
+                .unwrap();
+        }
+        accounts.tree.update_root(&mut txn).unwrap();
+        raw.commit();
+    }
+    let root = accounts.get_root_hash_assert(None);
+
+    let full = accounts.get_chunk(KeyNibbles::ROOT, addresses.len(), None);
+    let full_size = full.serialize_to_vec().len();
+    assert_eq!(full.items.len(), addresses.len());
+    assert_eq!(
+        accounts
+            .get_chunk_within(KeyNibbles::ROOT, addresses.len(), full_size, None)
+            .items
+            .len(),
+        addresses.len(),
+        "a chunk within its budget is not cut"
+    );
+
+    let budget = full_size / 3;
+    let cut = accounts.get_chunk_within(KeyNibbles::ROOT, addresses.len(), budget, None);
+    assert!(!cut.items.is_empty() && cut.items.len() < addresses.len());
+    assert!(cut.serialize_to_vec().len() <= budget);
+
+    // A syncing node takes the shorter chunk against the real root.
+    let syncing = Accounts::new_incomplete(MdbxDatabase::new_volatile(Default::default()).unwrap());
+    let mut raw = syncing.env.write_transaction();
+    let mut txn: WriteTransactionProxy = (&mut raw).into();
+    syncing
+        .commit_chunk(&mut txn, cut, root, KeyNibbles::ROOT)
+        .expect("the shorter chunk must verify");
+
+    // One item is sent whatever its size.
+    assert_eq!(
+        accounts
+            .get_chunk_within(KeyNibbles::ROOT, addresses.len(), 1, None)
+            .items
+            .len(),
+        1
+    );
+}
