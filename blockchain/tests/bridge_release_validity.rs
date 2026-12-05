@@ -4,17 +4,21 @@
 //! invalid. The block producer drops a release that turns out stale while it builds a block, keeps
 //! everything else, and puts releases ahead of oracle updates, so that an update overwriting the
 //! slot a proof ends in cannot invalidate a release in the same block.
+//!
+//! The oracle's owner can withdraw the oracle under its bridge, and every release then fails.
 
-use nimiq_account::AccountsError;
+use nimiq_account::{Account, AccountsError};
 use nimiq_block::{Block, MicroJustification};
 use nimiq_blockchain_interface::{AbstractBlockchain, PushError, PushResult};
 use nimiq_hash::Hash;
 use nimiq_keys::{Address, KeyPair, PrivateKey};
-use nimiq_primitives::{account::AccountError, coin::Coin, transaction::TransactionError};
+use nimiq_primitives::{
+    account::AccountError, coin::Coin, key_nibbles::KeyNibbles, transaction::TransactionError,
+};
 use nimiq_test_log::test;
 use nimiq_test_utils::bridge::{
-    blake2b, burn_proof, funds, key, record_leaf, release_tx, BridgeChain, BRIDGE_DEPOSIT,
-    TARGET_KEY,
+    blake2b, burn_proof, create_oracle_tx, funds, key, oracle_update_tx, record_leaf, release_tx,
+    BridgeChain, BRIDGE_DEPOSIT, ORACLE_DEPOSIT, TARGET_KEY,
 };
 use nimiq_transaction::{ExecutedTransaction, Transaction};
 use nimiq_transaction_builder::TransactionBuilder;
@@ -219,4 +223,97 @@ fn a_release_placed_before_an_oracle_update_in_the_same_block_stays_valid() {
     assert_eq!(chain.node.push(block), Ok(PushResult::Extended));
     assert_eq!(chain.luna(&address(&target())), AMOUNT);
     assert_eq!(chain.luna(&chain.bridge), BRIDGE_DEPOSIT - AMOUNT);
+}
+
+/// The account at `address`, or `None` if there is none.
+fn account_at(chain: &BridgeChain, address: &Address) -> Option<Account> {
+    let blockchain = chain.node.blockchain.read();
+    let txn = blockchain.read_transaction();
+    blockchain
+        .state
+        .accounts
+        .tree
+        .get(&txn, &KeyNibbles::from(address))
+        .unwrap()
+}
+
+/// The oracle's owner can withdraw the oracle while a bridge points at it: the withdrawal needs only
+/// the owner's signature and the whole deposit, and it deletes the oracle. Every release of the
+/// bridge then fails closed: the producer drops it, and a block carrying it is invalid. (The
+/// mempool's side is `the_mempool_evicts_a_release_once_its_oracle_is_withdrawn`.) The bridge
+/// keeps its balance and still takes locks, but nothing leaves it again. Its oracle address is fixed, and the oracle never returns
+/// there: a contract's address is the hash of the transaction that created it, and the chain
+/// includes a transaction only once.
+#[test]
+fn releases_fail_closed_for_good_once_the_oracle_is_withdrawn() {
+    let chain = BridgeChain::new(10);
+    let burn = chain.burn(&address(&target()), AMOUNT, 1);
+    chain.push_block(vec![chain.update(vec![record_leaf(&burn)])]);
+    let release = chain.release(&target(), AMOUNT, burn.clone(), 0, &[]);
+
+    // The owner withdraws the whole deposit to its own address, which deletes the oracle.
+    let owner = address(&chain.owner);
+    let withdrawal = TransactionBuilder::new_delete_oracle(
+        &chain.owner,
+        chain.oracle.clone(),
+        owner.clone(),
+        Coin::from_u64_unchecked(ORACLE_DEPOSIT),
+        Coin::ZERO,
+        chain.validity_start_height,
+        chain.node.blockchain.read().network_id,
+    )
+    .unwrap();
+    chain.push_block(vec![withdrawal]);
+    assert_eq!(account_at(&chain, &chain.oracle), None);
+    assert_eq!(chain.luna(&owner), ORACLE_DEPOSIT);
+
+    // The producer drops it, and a block carrying it is invalid, as succeeded or as failed.
+    assert!(body(&chain.produce_block(vec![release.clone()])).is_empty());
+    let head = chain.node.blockchain.read().head_hash();
+    for executed in [
+        ExecutedTransaction::Ok(release.clone()),
+        ExecutedTransaction::Err(release.clone()),
+    ] {
+        let block = with_body(&chain, chain.produce_block(vec![]), vec![executed]);
+        assert_eq!(
+            chain.node.push(block),
+            Err(PushError::AccountsError(AccountsError::InvalidTransaction(
+                AccountError::InvalidForSender,
+                release.clone(),
+            ))),
+        );
+        assert_eq!(chain.node.blockchain.read().head_hash(), head);
+    }
+
+    // Custody is intact: the bridge keeps its balance and still takes locks.
+    assert_eq!(chain.luna(&chain.bridge), BRIDGE_DEPOSIT);
+    chain.push_block(vec![chain.lock(LOCK_AMOUNT)]);
+    assert_eq!(chain.luna(&chain.bridge), BRIDGE_DEPOSIT + LOCK_AMOUNT);
+
+    // The oracle's creation cannot be included again: inside its validity window it is a
+    // duplicate, and after the window it has expired.
+    let creation = create_oracle_tx(&chain.owner, 10, chain.validity_start_height);
+    assert_eq!(creation.recipient, chain.oracle);
+    let block = chain.produce_block(vec![creation]);
+    assert_eq!(chain.node.push(block), Err(PushError::DuplicateTransaction));
+    assert_eq!(account_at(&chain, &chain.oracle), None);
+
+    // An oracle created otherwise alike lands at another address. It attests the burn, but the
+    // bridge reads only the address it was created with.
+    let recreation = create_oracle_tx(&chain.owner, 10, chain.validity_start_height + 1);
+    let new_oracle = recreation.recipient.clone();
+    assert_ne!(new_oracle, chain.oracle);
+    chain.push_block(vec![recreation]);
+    chain.push_block(vec![oracle_update_tx(
+        &new_oracle,
+        &chain.owner,
+        vec![record_leaf(&burn)],
+        chain.validity_start_height,
+    )]);
+    let Some(Account::Bridge(bridge)) = account_at(&chain, &chain.bridge) else {
+        panic!("expected the bridge");
+    };
+    assert_eq!(bridge.oracle_address, chain.oracle);
+    assert!(body(&chain.produce_block(vec![release])).is_empty());
+    assert_eq!(chain.luna(&chain.bridge), BRIDGE_DEPOSIT + LOCK_AMOUNT);
 }
