@@ -882,12 +882,13 @@ pub enum AccountAdditionalFields {
     Oracle {
         /// User friendly address (NQ-address) of the owner of the oracle contract.
         owner: Address,
-        /// The number of hashes that can be stored in this contract.
+        /// The number of slots of the contract's ring buffer, at most 500.
         hash_count: u16,
         /// The hash algorithm of every hash the contract stores.
         hash_algorithm: HashType,
-        /// The hashes currently stored in the contract.
-        hashes: Vec<AnyHash>,
+        /// The latest written index, or none before the first write. Slots are read one at a time
+        /// with `getEntry`.
+        latest_index: Option<u64>,
     },
     /// Additional account information for bridge contracts.
     #[serde(rename_all = "camelCase")]
@@ -947,7 +948,7 @@ impl Account {
                     owner: oracle.owner,
                     hash_count: oracle.hash_count,
                     hash_algorithm: oracle.hash_algorithm,
-                    hashes: oracle.hashes,
+                    latest_index: oracle.latest_index,
                 },
             },
             nimiq_account::Account::Bridge(bridge) => Account {

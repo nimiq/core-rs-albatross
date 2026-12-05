@@ -1729,9 +1729,11 @@ impl TransactionBuilder {
     ///
     ///  - `key_pair`:              The key pair used to sign the transaction and pay the fee.
     ///  - `owner`:                 The owner of the oracle contract.
-    ///  - `hash_count`:            The number of hashes that can be stored (ring buffer size).
+    ///  - `hash_count`:            The number of slots of the ring buffer, at most
+    ///                             `Policy::ORACLE_MAX_HASH_COUNT`.
     ///  - `hash_algorithm`:        The hash algorithm of every value the oracle stores.
-    ///  - `value`:                 Required deposit for the oracle contract.
+    ///  - `value`:                 The deposit, at least `hash_count` times
+    ///                             `Policy::ORACLE_SLOT_DEPOSIT`. Withdrawing the oracle returns it.
     ///  - `fee`:                   Transaction fee.
     ///  - `validity_start_height`: Block height from which this transaction is valid.
     ///  - `network_id`:            ID of network for which the transaction is meant.
@@ -1989,8 +1991,8 @@ impl TransactionBuilder {
         }
     }
 
-    /// Creates a transaction that withdraws the deposit of an oracle contract, which deletes the
-    /// contract.
+    /// Creates a transaction that withdraws `value` of an oracle contract's deposit. Taking the
+    /// last of the balance deletes the contract.
     ///
     /// # Arguments
     ///
@@ -2009,8 +2011,9 @@ impl TransactionBuilder {
     ///
     /// # Note
     ///
-    /// The oracle contract only accepts this transaction if `value` equals its full balance, which
-    /// means the `fee` must currently be zero.
+    /// The oracle contract only accepts this transaction with a zero `fee`. A withdrawal below the
+    /// deposit closes the oracle, and each deletes at most `Policy::ORACLE_SLOTS_PER_WITHDRAWAL` of
+    /// its written slots, so a large oracle is withdrawn in several transactions.
     ///
     pub fn new_delete_oracle(
         owner_key_pair: &KeyPair,

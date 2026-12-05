@@ -48,7 +48,7 @@ pub struct PlainOracleContract {
     owner: String,
     hash_count: u16,
     hash_algorithm: String,
-    hashes: Vec<String>,
+    latest_index: Option<u64>,
 }
 
 #[derive(serde::Serialize, Tsify)]
@@ -163,20 +163,7 @@ impl From<&nimiq_account::Account> for PlainAccount {
                     nimiq_transaction::account::htlc_contract::HashType::Keccak256 => "keccak256",
                 }
                 .to_string(),
-                hashes: acc
-                    .hashes
-                    .iter()
-                    .map(|hash| match hash {
-                        nimiq_transaction::account::htlc_contract::AnyHash::Blake2b(h) => {
-                            h.to_hex()
-                        }
-                        nimiq_transaction::account::htlc_contract::AnyHash::Sha256(h) => h.to_hex(),
-                        nimiq_transaction::account::htlc_contract::AnyHash::Sha512(h) => h.to_hex(),
-                        nimiq_transaction::account::htlc_contract::AnyHash::Keccak256(h) => {
-                            h.to_hex()
-                        }
-                    })
-                    .collect(),
+                latest_index: acc.latest_index,
             }),
             nimiq_account::Account::Bridge(acc) => PlainAccount::Bridge(PlainBridgeContract {
                 balance: acc.balance.into(),

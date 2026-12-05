@@ -15,9 +15,11 @@ use nimiq_primitives::{
     account::AccountError, coin::Coin, key_nibbles::KeyNibbles, policy::Policy,
 };
 use nimiq_serde::{Deserialize, Serialize};
-use nimiq_transaction::{inherent::Inherent, Transaction};
+use nimiq_transaction::{account::htlc_contract::AnyHash, inherent::Inherent, Transaction};
 use nimiq_trie::WriteTransactionProxy;
 use paste::paste;
+
+use crate::bridge::put_oracle_slots;
 
 macro_rules! impl_accounts_trait {
     ($fn_name: ident, $target: ident, $op_type: ty, $log_type: ty) => {
@@ -43,6 +45,8 @@ macro_rules! impl_accounts_trait {
                     data_store.write(&mut txn),
                     logger,
                 )?;
+                // As `Accounts::commit` does after a block.
+                self.accounts.tree.update_root(&mut txn).expect("complete tree");
 
                 // Potentially keep the commit.
                 let intermediate_account_state = account.clone();
@@ -60,6 +64,7 @@ macro_rules! impl_accounts_trait {
                     data_store.write(&mut txn),
                     &mut revert_logger,
                 )?;
+                self.accounts.tree.update_root(&mut txn).expect("complete tree");
 
                 // Check account against initial account after revert.
                 assert_eq!(
@@ -334,6 +339,7 @@ struct AppliedBlock {
 pub struct AccountsChain {
     accounts: Accounts,
     initial_state: Vec<(Address, Account)>,
+    initial_oracle_slots: Vec<(Address, Vec<AnyHash>)>,
     initial_root: Blake2bHash,
     blocks: Vec<AppliedBlock>,
 }
@@ -341,11 +347,24 @@ pub struct AccountsChain {
 impl AccountsChain {
     /// A chain at height 0 whose accounts tree holds `initial_state`.
     pub fn new(initial_state: &[(Address, Account)]) -> Self {
+        Self::with_oracle_slots(initial_state, &[])
+    }
+
+    /// A chain at height 0 whose accounts tree holds `initial_state` and, for each oracle in
+    /// `oracle_slots`, the values of its slots.
+    pub fn with_oracle_slots(
+        initial_state: &[(Address, Account)],
+        oracle_slots: &[(Address, Vec<AnyHash>)],
+    ) -> Self {
         let accounts = TestCommitRevert::with_initial_state(initial_state).accounts;
+        for (oracle, slots) in oracle_slots {
+            put_oracle_slots(&accounts, oracle, slots);
+        }
         let initial_root = accounts.get_root_hash_assert(None);
         AccountsChain {
             accounts,
             initial_state: initial_state.to_vec(),
+            initial_oracle_slots: oracle_slots.to_vec(),
             initial_root,
             blocks: Vec::new(),
         }
@@ -436,7 +455,8 @@ impl AccountsChain {
     /// Applies every block of this chain to a fresh accounts tree that holds the same initial
     /// state, and panics unless each block takes it to the root it took this chain to.
     pub fn replay(&self) {
-        let mut fresh = AccountsChain::new(&self.initial_state);
+        let mut fresh =
+            AccountsChain::with_oracle_slots(&self.initial_state, &self.initial_oracle_slots);
         assert_eq!(fresh.initial_root, self.initial_root);
         for block in &self.blocks {
             fresh

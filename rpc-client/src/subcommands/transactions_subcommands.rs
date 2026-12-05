@@ -438,7 +438,8 @@ pub enum TransactionCommand {
         /// The owner of the oracle contract.
         owner: Address,
 
-        /// The number of hashes that can be stored (ring buffer size).
+        /// The number of slots of the ring buffer, at most 500. The value must deposit 1,000 NIM
+        /// per slot, which withdrawing the oracle returns.
         hash_count: u16,
 
         /// The hashing algorithm of every hash the oracle stores. It cannot be changed later.
@@ -494,9 +495,10 @@ pub enum TransactionCommand {
         tx_commons: TxCommon,
     },
 
-    /// Sends a transaction withdrawing the deposit of an oracle contract to the network.
-    /// This deletes the contract. The value must equal the full balance of the contract and the
-    /// fee must be zero.
+    /// Sends a transaction withdrawing `value` of an oracle contract's deposit to the network. The
+    /// fee must be zero. Each withdrawal deletes at most 50 of the oracle's written slots, so a
+    /// large oracle is withdrawn in several; the one that takes the last of the balance deletes
+    /// the contract.
     DeleteOracle {
         /// The owner of the oracle contract, who signs the transaction.
         /// The owner wallet must be unlocked prior to this action.

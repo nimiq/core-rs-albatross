@@ -3,12 +3,17 @@
 //! `Transaction::verify`.
 
 use nimiq_account::{
-    Account, BasicAccount, BlockLogger, BlockState, BridgeContract, OperationReceipt,
-    OracleContract,
+    Account, BasicAccount, BlockLogger, BlockState, BridgeContract, DataStoreReadOps,
+    OperationReceipt, OracleContract, OracleContractStore,
 };
+use nimiq_database::traits::Database;
 use nimiq_hash::{Blake2bHash, Blake2bHasher, HashOutput, Hasher};
 use nimiq_keys::{Address, KeyPair};
-use nimiq_primitives::{coin::Coin, networks::NetworkId, policy::upgrades};
+use nimiq_primitives::{
+    coin::Coin,
+    networks::NetworkId,
+    policy::{upgrades, Policy},
+};
 use nimiq_test_log::test;
 use nimiq_test_utils::accounts_revert::TestCommitRevert;
 use nimiq_transaction::{
@@ -80,11 +85,13 @@ fn built_oracle_transactions_are_accepted() {
     let payer = KeyPair::generate_default_csprng();
     let owner = KeyPair::generate_default_csprng();
     let new_owner = KeyPair::generate_default_csprng();
-    let recipient = Address::from([0x42u8; 20]);
-    let deposit = coin(1_000);
+    let deposit = coin(4 * Policy::ORACLE_SLOT_DEPOSIT);
     let fee = coin(10);
 
-    let test = TestCommitRevert::with_initial_state(&[(Address::from(&payer), basic(10_000))]);
+    let test = TestCommitRevert::with_initial_state(&[(
+        Address::from(&payer),
+        basic(4 * Policy::ORACLE_SLOT_DEPOSIT + 10_000),
+    )]);
 
     let create = TransactionBuilder::new_create_oracle(
         &payer,
@@ -147,6 +154,8 @@ fn built_oracle_transactions_are_accepted() {
     );
     assert_eq!(oracle(&test, &oracle_address).latest_index, Some(2));
 
+    // The new owner withdraws the whole deposit, which deletes the oracle and its slots.
+    let recipient = Address::from([0x42u8; 20]);
     commit(
         &test,
         TransactionBuilder::new_delete_oracle(
@@ -165,11 +174,19 @@ fn built_oracle_transactions_are_accepted() {
         test.get_complete(&oracle_address, None),
         Account::Basic(_)
     ));
+    let txn = test.env().read_transaction();
+    let store = test.data_store(&oracle_address);
+    assert_eq!(
+        store
+            .read(&txn)
+            .get::<AnyHash>(&OracleContractStore::slot_key(0)),
+        None
+    );
 
     // The payer paid the deposit and four fees.
     assert_eq!(
         test.get_complete(&Address::from(&payer), None).balance(),
-        coin(10_000 - 1_000 - 4 * 10)
+        coin(10_000 - 4 * 10)
     );
 }
 
@@ -239,10 +256,9 @@ fn built_bridge_transactions_are_accepted() {
 
     let oracle = OracleContract {
         owner: Address::from(&oracle_owner),
-        balance: coin(1_000),
+        balance: coin(4 * Policy::ORACLE_SLOT_DEPOSIT),
         hash_count: 4,
         hash_algorithm: HashType::Blake2b,
-        hashes: Vec::new(),
         latest_index: None,
     };
     let bridge = BridgeContract {

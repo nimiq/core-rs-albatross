@@ -19,8 +19,8 @@ use nimiq_primitives::{
 };
 use nimiq_test_log::test;
 use nimiq_test_utils::bridge::{
-    blake2b, burn_proof, create_oracle_tx, funds, key, oracle_update_tx, record_leaf, release_tx,
-    BridgeChain, BRIDGE_DEPOSIT, ORACLE_DEPOSIT, TARGET_KEY,
+    blake2b, burn_proof, create_oracle_tx, funds, key, oracle_deposit, oracle_update_tx,
+    record_leaf, release_tx, BridgeChain, BRIDGE_DEPOSIT, TARGET_KEY,
 };
 use nimiq_transaction::{ExecutedTransaction, Transaction};
 use nimiq_transaction_builder::TransactionBuilder;
@@ -289,7 +289,7 @@ fn releases_fail_closed_for_good_once_the_oracle_is_withdrawn() {
         &chain.owner,
         chain.oracle.clone(),
         owner.clone(),
-        Coin::from_u64_unchecked(ORACLE_DEPOSIT),
+        Coin::from_u64_unchecked(oracle_deposit(10)),
         Coin::ZERO,
         chain.validity_start_height,
         chain.node.blockchain.read().network_id,
@@ -297,7 +297,7 @@ fn releases_fail_closed_for_good_once_the_oracle_is_withdrawn() {
     .unwrap();
     chain.push_block(vec![withdrawal]);
     assert_eq!(account_at(&chain, &chain.oracle), None);
-    assert_eq!(chain.luna(&owner), ORACLE_DEPOSIT);
+    assert_eq!(chain.luna(&owner), oracle_deposit(10));
 
     // The producer drops it, and a block carrying it is invalid, as succeeded or as failed.
     assert!(body(&chain.produce_block(vec![release.clone()])).is_empty());

@@ -220,7 +220,7 @@ impl Accounts {
     fn prune(&self, txn: &mut WriteTransactionProxy, address: &Address) {
         // This removes the account's own key and nothing under it. Only accounts that keep no
         // store under their address can be pruned: the staking and bridge contracts, which do,
-        // never are.
+        // never are, and an oracle only once its withdrawal has deleted its slots.
         self.tree.remove(txn, &KeyNibbles::from(address));
     }
 

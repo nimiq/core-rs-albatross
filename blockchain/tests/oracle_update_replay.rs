@@ -16,7 +16,7 @@ use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_primitives::{policy::Policy, transaction::TransactionError};
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_test_log::test;
-use nimiq_test_utils::bridge::{blake2b, funds, BridgeChain};
+use nimiq_test_utils::bridge::{blake2b, funds, oracle_slots, BridgeChain};
 use nimiq_transaction::{
     account::{htlc_contract::AnyHash, oracle_contract::IncomingOracleTransactionData},
     SignatureProof, Transaction,
@@ -34,6 +34,17 @@ fn oracle(chain: &BridgeChain) -> OracleContract {
         Some(Account::Oracle(oracle)) => oracle,
         other => panic!("expected an oracle contract, found {other:?}"),
     }
+}
+
+/// The oracle exactly as it sits in the tree: its account and the value of every slot.
+fn state(chain: &BridgeChain) -> (Vec<u8>, Vec<AnyHash>) {
+    let oracle = oracle(chain);
+    let slots = oracle_slots(
+        &chain.node.blockchain.read().state.accounts,
+        &chain.oracle,
+        &oracle,
+    );
+    (oracle.serialize_to_vec(), slots)
 }
 
 fn root(label: &str) -> AnyHash {
@@ -75,8 +86,9 @@ fn an_applied_update_resubmitted_byte_for_byte_is_refused() {
     chain.push_block(vec![update.clone()]);
 
     let applied = oracle(&chain);
+    let applied_state = state(&chain);
     assert_eq!(applied.latest_index, Some(0));
-    assert_eq!(applied.hashes[0], first.zero_of_same_type().digest(&first));
+    assert_eq!(applied_state.1[0], first.zero_of_same_type().digest(&first));
 
     let replay = replay_of(&update);
     assert_valid_on_its_own(&chain, &replay);
@@ -86,10 +98,7 @@ fn an_applied_update_resubmitted_byte_for_byte_is_refused() {
     assert_eq!(chain.node.push(block), Err(PushError::DuplicateTransaction));
 
     assert_eq!(chain.node.blockchain.read().head_hash(), head);
-    assert_eq!(
-        oracle(&chain).serialize_to_vec(),
-        applied.serialize_to_vec()
-    );
+    assert_eq!(state(&chain), applied_state);
 }
 
 #[test]
@@ -109,6 +118,7 @@ fn an_applied_update_stays_refused_after_later_updates() {
     );
 
     let before = oracle(&chain);
+    let before_state = state(&chain);
     assert_eq!(before.latest_index, Some(2));
 
     let replay = replay_of(&update);
@@ -116,21 +126,21 @@ fn an_applied_update_stays_refused_after_later_updates() {
 
     let block = chain.produce_block(vec![replay]);
     assert_eq!(chain.node.push(block), Err(PushError::DuplicateTransaction));
-    assert_eq!(oracle(&chain).serialize_to_vec(), before.serialize_to_vec());
+    assert_eq!(state(&chain), before_state);
 }
 
 #[test]
 fn an_update_included_twice_in_one_block_is_refused() {
     let chain = BridgeChain::new(HASH_COUNT);
     let update = chain.update(vec![root("first")]);
-    let before = oracle(&chain);
+    let before_state = state(&chain);
 
     let block = chain.produce_block(vec![update.clone(), replay_of(&update)]);
     assert_eq!(
         chain.node.push(block),
         Err(PushError::InvalidBlock(BlockError::DuplicateTransaction))
     );
-    assert_eq!(oracle(&chain).serialize_to_vec(), before.serialize_to_vec());
+    assert_eq!(state(&chain), before_state);
 }
 
 /// `update` with its data replaced by `data`, signed again by the relayer that sent it. Only the
@@ -149,7 +159,7 @@ fn an_applied_update_re_encoded_by_its_sender_is_refused() {
     let chain = BridgeChain::new(HASH_COUNT);
     let update = chain.update(vec![root("first")]);
     chain.push_block(vec![update.clone()]);
-    let applied = oracle(&chain);
+    let applied_state = state(&chain);
 
     // The data starts with the update's variant tag, 0, and its number of hashes, 1, each a
     // varint that also decodes from an overlong encoding.
@@ -180,9 +190,6 @@ fn an_applied_update_re_encoded_by_its_sender_is_refused() {
                 TransactionError::InvalidData
             )))
         );
-        assert_eq!(
-            oracle(&chain).serialize_to_vec(),
-            applied.serialize_to_vec()
-        );
+        assert_eq!(state(&chain), applied_state);
     }
 }

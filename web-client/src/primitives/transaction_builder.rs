@@ -558,15 +558,16 @@ impl TransactionBuilder {
         Ok(Transaction::from(tx))
     }
 
-    /// Creates a new oracle contract owned by `owner` that stores up to `hash_count` hashes, and
-    /// transfers `value` amount of luna (NIM's smallest unit) from the sender to it as its deposit.
-    /// Every hash it stores uses `hash_algorithm`, one of `blake2b`, `sha256`, `sha512` or
-    /// `keccak256`, which cannot be changed later.
+    /// Creates a new oracle contract owned by `owner` with a ring buffer of `hash_count` slots, at
+    /// most 500, and transfers `value` amount of luna (NIM's smallest unit) from the sender to it as
+    /// its deposit. The deposit must be at least 1,000 NIM per slot; the owner gets it back by
+    /// withdrawing the oracle, which deletes it. Every hash it stores uses `hash_algorithm`, one of
+    /// `blake2b`, `sha256`, `sha512` or `keccak256`, which cannot be changed later.
     ///
     /// The returned transaction is not yet signed. You can sign it e.g. with `tx.sign(keyPair)`.
     ///
-    /// Throws when `hash_count` is zero, the hash algorithm is unknown, the numbers given for value
-    /// and fee do not fit within a u64 or the networkId is unknown.
+    /// Throws when `hash_count` is zero or above 500, the hash algorithm is unknown, the numbers
+    /// given for value and fee do not fit within a u64 or the networkId is unknown.
     #[wasm_bindgen(js_name = newCreateOracle)]
     pub fn new_create_oracle(
         sender: &Address,
@@ -668,9 +669,10 @@ impl TransactionBuilder {
         Ok(Transaction::from(tx))
     }
 
-    /// Withdraws the deposit of an oracle contract to `recipient`, which deletes the contract.
-    /// `value` must equal the full balance of the contract. The contract does not accept a fee on
-    /// this transaction, so none is set.
+    /// Withdraws `value` of an oracle contract's deposit to `recipient`. The contract does not
+    /// accept a fee on this transaction, so none is set. A withdrawal below the deposit closes the
+    /// oracle, and each deletes at most 50 of its written slots, so a large oracle is withdrawn in
+    /// several transactions; the one that takes the last of the balance deletes the contract.
     ///
     /// The returned transaction is not yet signed. Sign it with the key pair of the oracle owner,
     /// e.g. with `tx.sign(ownerKeyPair)`.

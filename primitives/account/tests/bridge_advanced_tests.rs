@@ -17,7 +17,7 @@ use nimiq_primitives::{
 };
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_test_log::test;
-use nimiq_test_utils::accounts_revert::TestCommitRevert;
+use nimiq_test_utils::{accounts_revert::TestCommitRevert, bridge::put_oracle_slots};
 use nimiq_transaction::{
     account::{
         bridge_contract::OutgoingBridgeTransactionData,
@@ -334,14 +334,12 @@ fn env_with_attested_burn(
         Blake2bHasher::default().digest(Blake2bHasher::default().digest(burn_data).as_bytes()),
     );
     let zero = leaf.zero_of_same_type();
-    let mut hashes = vec![zero.clone(); 10];
-    hashes[0] = zero.digest(&leaf);
+    let slots = [zero.digest(&leaf)];
     let oracle = nimiq_account::OracleContract {
         owner: Address::from([0x01u8; 20]),
-        balance: Coin::from_u64_unchecked(1_000),
+        balance: Coin::from_u64_unchecked(10 * Policy::ORACLE_SLOT_DEPOSIT),
         hash_count: 10,
         hash_algorithm: HashType::Blake2b,
-        hashes,
         latest_index: Some(0),
     };
 
@@ -350,7 +348,9 @@ fn env_with_attested_burn(
         (bridge_addr(), Account::Bridge(bridge)),
     ];
     state.extend_from_slice(accounts);
-    TestCommitRevert::with_initial_state(&state)
+    let test = TestCommitRevert::with_initial_state(&state);
+    put_oracle_slots(&test, &oracle_addr(), &slots);
+    test
 }
 
 /// Only the burn's target can sign its release. The release consumes the target's nonce, so a
@@ -734,14 +734,12 @@ fn run_outgoing_success_for(kind: HashKind) {
     // Oracle state[0] = zero.digest(H(burn_data)) for the chosen hash type.
     let leaf = leaf_for(kind, &burn_data);
     let zero = leaf.zero_of_same_type();
-    let mut hashes = vec![zero.clone(); 10];
-    hashes[0] = zero.digest(&leaf);
+    let slots = [zero.digest(&leaf)];
     let oracle = nimiq_account::OracleContract {
         owner: Address::from([0x01u8; 20]),
-        balance: Coin::from_u64_unchecked(1_000),
+        balance: Coin::from_u64_unchecked(10 * Policy::ORACLE_SLOT_DEPOSIT),
         hash_count: 10,
         hash_algorithm: HashType::from_any_hash(&leaf),
-        hashes,
         latest_index: Some(0),
     };
 
@@ -764,6 +762,7 @@ fn run_outgoing_success_for(kind: HashKind) {
             }),
         ),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &slots);
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
 
     let tx = make_outgoing_tx_full(
@@ -799,14 +798,12 @@ fn bridge_outgoing_rejects_mismatched_proof_variant() {
 
     let leaf = leaf_for(HashKind::Keccak256, &burn_data);
     let zero = leaf.zero_of_same_type();
-    let mut hashes = vec![zero.clone(); 10];
-    hashes[0] = zero.digest(&leaf);
+    let slots = [zero.digest(&leaf)];
     let oracle = nimiq_account::OracleContract {
         owner: Address::from([0x01u8; 20]),
-        balance: Coin::from_u64_unchecked(1_000),
+        balance: Coin::from_u64_unchecked(10 * Policy::ORACLE_SLOT_DEPOSIT),
         hash_count: 10,
         hash_algorithm: HashType::from_any_hash(&leaf),
-        hashes,
         latest_index: Some(0),
     };
 
@@ -829,6 +826,7 @@ fn bridge_outgoing_rejects_mismatched_proof_variant() {
             }),
         ),
     ]);
+    put_oracle_slots(&test, &oracle_addr(), &slots);
     let bs = BlockState::new(1, 1, Policy::max_supported_version());
 
     // Bridge expects Keccak256, but the proof is a Blake2b path → compute_root
