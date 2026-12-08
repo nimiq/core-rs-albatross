@@ -21,7 +21,7 @@ use nimiq_transaction::{
         Endianness, OutgoingBridgeTransactionData, OutgoingTransaction, ValidationOp,
         ValidationProgram,
     },
-    SignatureProof, Transaction,
+    SignatureProof, Transaction, TransactionFlags,
 };
 use nimiq_utils::merkle::MerklePath;
 
@@ -541,9 +541,15 @@ fn bridge_outgoing_rejects_a_zero_value_release() {
     );
 }
 
-/// A release of `value` luna from the bridge at `[2; 20]`, signed by `key` inside its sender data
-/// and with an empty `proof` field.
-fn signed_release(key: &KeyPair, value: u64) -> Transaction {
+/// A release of 1 luna from the bridge at `[2; 20]`, signed by `key` inside its sender data and with
+/// an empty `proof` field, to a recipient named as `recipient_type`, with `recipient_data` and
+/// `flags`.
+fn release_with(
+    key: &KeyPair,
+    recipient_type: AccountType,
+    recipient_data: Vec<u8>,
+    flags: TransactionFlags,
+) -> Transaction {
     let mut bridge_data = OutgoingBridgeTransactionData {
         burn_proof: OutgoingTransaction {
             burn_transaction_data: vec![0xABu8; 44],
@@ -557,17 +563,23 @@ fn signed_release(key: &KeyPair, value: u64) -> Transaction {
         AccountType::Bridge,
         bridge_data.serialize_to_vec(),
         Address::from([3u8; 20]),
-        AccountType::Basic,
-        vec![],
-        value.try_into().unwrap(),
+        recipient_type,
+        recipient_data,
+        1.try_into().unwrap(),
         0.try_into().unwrap(),
         1,
         NetworkId::UnitAlbatross,
     );
+    tx.flags = flags;
     let signature = key.sign(&tx.serialize_content());
     bridge_data.set_signature(SignatureProof::from_ed25519(key.public, signature));
     tx.sender_data = bridge_data.serialize_to_vec();
     tx
+}
+
+/// A release in the one form it may have: to a basic account, without recipient data or flags.
+fn signed_release(key: &KeyPair) -> Transaction {
+    release_with(key, AccountType::Basic, vec![], TransactionFlags::empty())
 }
 
 /// The target signs its release inside `sender_data`. The transaction's own `proof` field is
@@ -578,7 +590,7 @@ fn signed_release(key: &KeyPair, value: u64) -> Transaction {
 #[test]
 fn bridge_outgoing_rejects_a_release_with_bytes_in_its_proof() {
     let key = key_pair();
-    let release = signed_release(&key, 1);
+    let release = signed_release(&key);
     assert_eq!(
         AccountType::verify_outgoing_transaction(&release, ACTIVATION),
         Ok(())
@@ -605,6 +617,102 @@ fn bridge_outgoing_rejects_a_release_with_bytes_in_its_proof() {
         assert_eq!(
             padded.verify(NetworkId::UnitAlbatross, ACTIVATION),
             Err(TransactionError::InvalidProof),
+        );
+    }
+}
+
+/// A release with bytes in its proof is refused for them even when its recipient is wrong too.
+/// Every refusal is logged, and the proof check logs only the proof's length, so it comes first:
+/// no node a padded release reaches writes the padding to its log.
+#[test]
+fn bridge_outgoing_checks_a_releases_proof_before_its_recipient() {
+    let key = key_pair();
+    let wrong_recipients = [
+        release_with(&key, AccountType::HTLC, vec![], TransactionFlags::empty()),
+        release_with(
+            &key,
+            AccountType::Basic,
+            vec![0x42; 64],
+            TransactionFlags::empty(),
+        ),
+        release_with(
+            &key,
+            AccountType::Basic,
+            vec![],
+            TransactionFlags::SIGNALING,
+        ),
+    ];
+    for mut release in wrong_recipients {
+        release.proof = vec![0xAB; 90_000];
+        assert_eq!(
+            AccountType::verify_outgoing_transaction(&release, ACTIVATION),
+            Err(TransactionError::InvalidProof),
+            "a release to {:?} with {} bytes of recipient data and flags {:?}",
+            release.recipient_type,
+            release.recipient_data.len(),
+            release.flags,
+        );
+    }
+}
+
+/// The target signs its release, so the target's address is a key's: it holds a basic account or
+/// nothing, and a basic account takes any value. A release naming its recipient as any other type
+/// fails on the recipient's side in every block, and a failing release makes its block invalid,
+/// while the mempool checks only the bridge's side. So such a release would sit in every mempool
+/// and be dropped by every block producer. It is refused when verified.
+#[test]
+fn bridge_outgoing_rejects_a_release_to_anything_but_a_basic_account() {
+    let key = key_pair();
+    for recipient_type in [
+        AccountType::Vesting,
+        AccountType::HTLC,
+        AccountType::Staking,
+        AccountType::Oracle,
+        AccountType::Bridge,
+    ] {
+        let release = release_with(&key, recipient_type, vec![], TransactionFlags::empty());
+        assert_eq!(
+            AccountType::verify_outgoing_transaction(&release, ACTIVATION),
+            Err(TransactionError::InvalidForRecipient),
+            "a release to a recipient named as {recipient_type:?}",
+        );
+        assert!(release
+            .verify(NetworkId::UnitAlbatross, ACTIVATION)
+            .is_err());
+    }
+}
+
+/// The record says everything a release does, so a release carries neither recipient data nor
+/// flags.
+#[test]
+fn bridge_outgoing_rejects_a_release_with_recipient_data_or_flags() {
+    let key = key_pair();
+    for len in [1, 64] {
+        let release = release_with(
+            &key,
+            AccountType::Basic,
+            vec![0x42; len],
+            TransactionFlags::empty(),
+        );
+        assert_eq!(
+            AccountType::verify_outgoing_transaction(&release, ACTIVATION),
+            Err(TransactionError::InvalidForRecipient),
+            "a release with {len} bytes of recipient data",
+        );
+        assert_eq!(
+            release.verify(NetworkId::UnitAlbatross, ACTIVATION),
+            Err(TransactionError::InvalidForRecipient),
+        );
+    }
+    for flags in [
+        TransactionFlags::CONTRACT_CREATION,
+        TransactionFlags::SIGNALING,
+    ] {
+        let release = release_with(&key, AccountType::Basic, vec![], flags);
+        assert_eq!(
+            AccountType::verify_outgoing_transaction(&release, ACTIVATION),
+            Err(TransactionError::InvalidForRecipient),
+            "a release with flags {flags:?}",
         );
     }
 }

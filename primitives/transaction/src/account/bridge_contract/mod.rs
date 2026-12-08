@@ -83,13 +83,32 @@ impl AccountTransactionVerification for BridgeContractVerifier {
 
         // The target signs its release inside `sender_data`. The transaction's own `proof` is
         // left out of the hash and signed by nobody, so whoever relays a release could fill it and
-        // keep the hash, and every history node would store those bytes. It must be empty.
+        // keep the hash, and every history node would store those bytes. It must be empty. This
+        // comes first and logs only the length, so that no padding reaches a log.
         if !transaction.proof.is_empty() {
             warn!(
                 proof_len = transaction.proof.len(),
                 "A release is signed in its sender data, its proof must be empty",
             );
             return Err(TransactionError::InvalidProof);
+        }
+
+        // A release that fails makes its block invalid, and the mempool checks only the bridge's
+        // side of a release, so nothing on the recipient's side may be able to refuse it. The
+        // target signs, so its address is a key's and holds a basic account or none, which takes
+        // any value. A release naming any other recipient type could never be applied. The record
+        // says everything a release does, so it carries neither flags nor recipient data.
+        if transaction.recipient_type != AccountType::Basic
+            || !transaction.flags.is_empty()
+            || !transaction.recipient_data.is_empty()
+        {
+            warn!(
+                recipient_type = ?transaction.recipient_type,
+                flags = ?transaction.flags,
+                recipient_data_len = transaction.recipient_data.len(),
+                "A release must pay a basic account, without flags or recipient data",
+            );
+            return Err(TransactionError::InvalidForRecipient);
         }
 
         data.verify(transaction)?;
