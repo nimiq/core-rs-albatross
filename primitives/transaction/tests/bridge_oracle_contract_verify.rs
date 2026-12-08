@@ -1,6 +1,7 @@
 mod common;
 
 use common::for_each_protocol_version;
+use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
 use nimiq_primitives::{
     account::AccountType, coin::Coin, networks::NetworkId, policy::upgrades,
@@ -538,6 +539,74 @@ fn bridge_outgoing_rejects_a_zero_value_release() {
         AccountType::verify_outgoing_transaction(&tx, ACTIVATION),
         Ok(())
     );
+}
+
+/// A release of `value` luna from the bridge at `[2; 20]`, signed by `key` inside its sender data
+/// and with an empty `proof` field.
+fn signed_release(key: &KeyPair, value: u64) -> Transaction {
+    let mut bridge_data = OutgoingBridgeTransactionData {
+        burn_proof: OutgoingTransaction {
+            burn_transaction_data: vec![0xABu8; 44],
+            merkle_proof: AnyMerkleProof::Blake2bPath(MerklePath::empty()),
+            oracle_state_index: 0,
+        },
+        proof: SignatureProof::default(),
+    };
+    let mut tx = Transaction::new_extended(
+        Address::from([2u8; 20]),
+        AccountType::Bridge,
+        bridge_data.serialize_to_vec(),
+        Address::from([3u8; 20]),
+        AccountType::Basic,
+        vec![],
+        value.try_into().unwrap(),
+        0.try_into().unwrap(),
+        1,
+        NetworkId::UnitAlbatross,
+    );
+    let signature = key.sign(&tx.serialize_content());
+    bridge_data.set_signature(SignatureProof::from_ed25519(key.public, signature));
+    tx.sender_data = bridge_data.serialize_to_vec();
+    tx
+}
+
+/// The target signs its release inside `sender_data`. The transaction's own `proof` field is
+/// outside the hash and nobody signs it, so anyone who relays a release could fill it: a copy
+/// padded up to a block body keeps the release's hash, and every history node would store it and
+/// have to send it in history sync. A release's `proof` must be empty, even when it holds the
+/// target's own signature over the release.
+#[test]
+fn bridge_outgoing_rejects_a_release_with_bytes_in_its_proof() {
+    let key = key_pair();
+    let release = signed_release(&key, 1);
+    assert_eq!(
+        AccountType::verify_outgoing_transaction(&release, ACTIVATION),
+        Ok(())
+    );
+    assert_eq!(release.verify(NetworkId::UnitAlbatross, ACTIVATION), Ok(()));
+
+    let target_signature =
+        SignatureProof::from_ed25519(key.public, key.sign(&release.serialize_content()));
+    for proof in [
+        vec![0],
+        vec![0xAB; 90_000],
+        target_signature.serialize_to_vec(),
+    ] {
+        let mut padded = release.clone();
+        padded.proof = proof;
+        assert_eq!(padded.hash::<Blake2bHash>(), release.hash::<Blake2bHash>());
+
+        assert_eq!(
+            AccountType::verify_outgoing_transaction(&padded, ACTIVATION),
+            Err(TransactionError::InvalidProof),
+            "a release with {} bytes in its proof field",
+            padded.proof.len(),
+        );
+        assert_eq!(
+            padded.verify(NetworkId::UnitAlbatross, ACTIVATION),
+            Err(TransactionError::InvalidProof),
+        );
+    }
 }
 
 /// A bridge is bound to one source chain, and two fields name it: `source_chain_id` on the

@@ -6,11 +6,13 @@
 //! slot a proof ends in cannot invalidate a release in the same block.
 //!
 //! The oracle's owner can withdraw the oracle under its bridge, and every release then fails.
+//!
+//! A release's own `proof` field must be empty: the target signs inside the sender data.
 
 use nimiq_account::{Account, AccountsError};
-use nimiq_block::{Block, MicroJustification};
+use nimiq_block::{Block, BlockError, MicroJustification};
 use nimiq_blockchain_interface::{AbstractBlockchain, PushError, PushResult};
-use nimiq_hash::Hash;
+use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
 use nimiq_primitives::{
     account::AccountError, coin::Coin, key_nibbles::KeyNibbles, transaction::TransactionError,
@@ -135,6 +137,36 @@ fn a_block_containing_a_failing_release_is_rejected() {
 
     // The chain goes on without it.
     chain.push_block(vec![]);
+}
+
+/// A release is signed inside its sender data, and the hash leaves the transaction's own `proof`
+/// field out. A copy of a release padded in that field would be the same release to everyone who
+/// looks it up by hash, and every history node would store the padding and have to send it in
+/// history sync, so a block carrying one is invalid. The chain then takes the release as signed.
+#[test]
+fn a_block_carrying_a_release_with_bytes_in_its_proof_is_rejected() {
+    let chain = BridgeChain::new(10);
+    let burn = chain.burn(&address(&target()), AMOUNT, 1);
+    chain.push_block(vec![chain.update(vec![record_leaf(&burn)])]);
+    let release = chain.release(&target(), AMOUNT, burn, 0, &[]);
+    let mut padded = release.clone();
+    padded.proof = vec![0xAB; 90_000];
+    assert_eq!(padded.hash::<Blake2bHash>(), release.hash::<Blake2bHash>());
+    let head = chain.node.blockchain.read().head_hash();
+
+    let block = chain.produce_block(vec![padded]);
+    assert_eq!(body(&block)[0].get_raw_transaction().proof.len(), 90_000);
+    assert_eq!(
+        chain.node.push(block),
+        Err(PushError::InvalidBlock(BlockError::InvalidTransaction(
+            TransactionError::InvalidProof
+        ))),
+    );
+    assert_eq!(chain.node.blockchain.read().head_hash(), head);
+    assert_eq!(chain.luna(&chain.bridge), BRIDGE_DEPOSIT);
+
+    chain.push_block(vec![release]);
+    assert_eq!(chain.luna(&chain.bridge), BRIDGE_DEPOSIT - AMOUNT);
 }
 
 /// A release whose nonce a block already used is unappliable in the block being built. The producer

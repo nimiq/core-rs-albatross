@@ -107,10 +107,9 @@ fn test_outgoing_transaction_integration() {
     let signature = owner_keypair.sign(&transaction.serialize_content());
     let signature_proof = SignatureProof::from_ed25519(owner_keypair.public, signature);
 
-    // Set the signature in the bridge data
-    bridge_data.set_signature(signature_proof.clone());
+    // Set the signature in the bridge data. The transaction's own proof stays empty.
+    bridge_data.set_signature(signature_proof);
     transaction.sender_data = bridge_data.serialize_to_vec();
-    transaction.proof = signature_proof.serialize_to_vec();
 
     // Step 7: Process the outgoing transaction through the bridge contract
     // This demonstrates the integration: the bridge contract extracts and processes
@@ -616,7 +615,8 @@ fn failed_outgoing_tx_with_fee_is_invalid_and_charges_nobody() {
     bridge_data.set_signature(signer_proof);
     transaction.sender_data = bridge_data.serialize_to_vec();
 
-    // The attacker-controlled (never verified) field points at the victim's key.
+    // The accounts never read this field (and `Transaction::verify` refuses a release that fills
+    // it). Here it points at the victim's key.
     let victim_proof = SignatureProof::from_ed25519(victim.public, victim.sign(b"unrelated"));
     transaction.proof = victim_proof.serialize_to_vec();
 
