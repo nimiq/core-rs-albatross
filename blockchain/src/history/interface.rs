@@ -201,6 +201,10 @@ pub trait HistoryInterface: Debug {
     /// transactions for the epoch and generates a proof for the transaction at the
     /// specified index. The tree is built in-memory and not persisted.
     ///
+    /// The index is taken in the epoch of `block_number`, whatever transaction sits there, and
+    /// the block is not checked to exist. To prove a transaction given by its hash, use
+    /// `Blockchain::get_keccak256_transaction_proof`, which checks both.
+    ///
     /// # Arguments
     /// * `block_number` - The block number (must be a macro block)
     /// * `transaction_index` - The index of the transaction within the epoch

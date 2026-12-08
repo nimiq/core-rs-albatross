@@ -4774,6 +4774,8 @@ dependencies = [
  "nimiq-primitives",
  "nimiq-rpc-interface",
  "nimiq-serde",
+ "nimiq-test-log",
+ "nimiq-test-utils",
  "nimiq-transaction",
  "nimiq-transaction-builder",
  "nimiq-utils",

@@ -1,10 +1,13 @@
 use async_trait::async_trait;
 use futures::{future, stream::BoxStream, StreamExt};
 use nimiq_account::{BlockLog as BBlockLog, TransactionLog};
-use nimiq_blockchain::interface::{HistoryIndexInterface, HistoryInterface};
+use nimiq_blockchain::{
+    interface::{HistoryIndexInterface, HistoryInterface},
+    Keccak256ProofError,
+};
 use nimiq_blockchain_interface::{AbstractBlockchain, BlockchainEvent};
 use nimiq_blockchain_proxy::{BlockchainProxy, BlockchainReadProxy};
-use nimiq_hash::{Blake2bHash, Hash, HashOutput, Keccak256Hash};
+use nimiq_hash::{Blake2bHash, HashOutput};
 use nimiq_keys::Address;
 use nimiq_primitives::{key_nibbles::KeyNibbles, networks::NetworkId, policy::Policy};
 use nimiq_rpc_interface::{
@@ -826,23 +829,20 @@ impl BlockchainInterface for BlockchainDispatcher {
         &self,
         block_number: u32,
     ) -> RPCResult<String, (), Self::Error> {
-        if let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() {
-            // Verify it's a macro block (election or checkpoint)
-            if !Policy::is_macro_block_at(block_number) {
-                return Err(Error::NotAMacroBlock(block_number));
-            }
+        let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() else {
+            return Err(Error::NotSupportedForLightBlockchain);
+        };
 
-            // Get the Keccak256 history root from the history store
-            let root = blockchain
-                .history_store
-                .get_keccak256_history_root(block_number, None)
-                .ok_or(Error::Keccak256HistoryNotFound)?;
+        let root = blockchain
+            .get_keccak256_history_root(block_number)
+            .map_err(|error| match error {
+                Keccak256ProofError::NotAMacroBlock(number) => Error::NotAMacroBlock(number),
+                Keccak256ProofError::BlockNotFound(number) => Error::BlockNotFound(number),
+                _ => Error::Keccak256HistoryNotFound,
+            })?;
 
-            // Format as hex string with "0x" prefix
-            Ok(format!("0x{}", hex::encode(root.as_bytes())).into())
-        } else {
-            Err(Error::NotSupportedForLightBlockchain)
-        }
+        // Format as hex string with "0x" prefix
+        Ok(format!("0x{}", hex::encode(root.as_bytes())).into())
     }
 
     async fn get_keccak256_transaction_proof(
@@ -850,149 +850,38 @@ impl BlockchainInterface for BlockchainDispatcher {
         block_number: u32,
         transaction_hash: Blake2bHash,
     ) -> RPCResult<nimiq_rpc_interface::types::MerklePathData, (), Self::Error> {
-        if let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() {
-            // Verify it's a macro block
-            if !Policy::is_macro_block_at(block_number) {
-                return Err(Error::NotAMacroBlock(block_number));
-            }
+        let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() else {
+            return Err(Error::NotSupportedForLightBlockchain);
+        };
 
-            // Calculate epoch number from block number for internal use
-            let epoch_number = Policy::epoch_at(block_number);
-
-            log::debug!(
-                "[Keccak256 Proof Debug] Requested proof for transaction {} at block {} (epoch {})",
-                transaction_hash,
-                block_number,
-                epoch_number
-            );
-
-            // Get the history index to access index methods
-            let history_index = blockchain
-                .history_store
-                .history_index()
-                .ok_or(Error::RequiresHistoryIndex)?;
-
-            // Get the leaf index (epoch and index) for the transaction hash
-            let epoch_based_index = history_index
-                .get_leaf_index_by_tx_hash(&transaction_hash, None)
-                .ok_or_else(|| {
-                    Error::InvalidKeccak256Parameters(format!(
-                        "Transaction hash {} not found in history",
-                        transaction_hash
-                    ))
-                })?;
-
-            log::debug!(
-                "[Keccak256 Proof Debug] Transaction found at epoch {}, index {}",
-                epoch_based_index.epoch_number,
-                epoch_based_index.index
-            );
-
-            // Verify the epoch matches the requested block's epoch
-            if epoch_based_index.epoch_number != epoch_number {
-                return Err(Error::InvalidKeccak256Parameters(format!(
-                    "Transaction hash {} belongs to epoch {}, but requested proof for epoch {}",
-                    transaction_hash, epoch_based_index.epoch_number, epoch_number
-                )));
-            }
-
-            // Get the specific transaction using the hash
-            let historic_transaction = history_index
-                .get_hist_tx_by_hash(&transaction_hash, None)
-                .ok_or_else(|| {
-                Error::InvalidKeccak256Parameters(format!(
-                    "Transaction hash {} not found in epoch {}",
-                    transaction_hash, epoch_number
-                ))
-            })?;
-
-            // Extract the transaction from the historic transaction
-            let transaction = if historic_transaction.is_not_basic() {
-                return Err(Error::InvalidKeccak256Parameters(
-                    "Only basic transactions are supported for Keccak256 proofs".to_string(),
-                ));
-            } else {
-                match historic_transaction.unwrap_basic() {
-                    nimiq_transaction::ExecutedTransaction::Ok(tx) => tx,
-                    nimiq_transaction::ExecutedTransaction::Err(_) => {
-                        return Err(Error::InvalidKeccak256Parameters(
-                            "Transaction execution failed".to_string(),
-                        ));
-                    }
+        let served = blockchain
+            .get_keccak256_transaction_proof(&transaction_hash, block_number)
+            .map_err(|error| match error {
+                Keccak256ProofError::Disabled
+                | Keccak256ProofError::EmptyTree(_)
+                | Keccak256ProofError::ProofFailed => Error::Keccak256ProofGenerationFailed,
+                Keccak256ProofError::NoHistoryIndex => Error::RequiresHistoryIndex,
+                Keccak256ProofError::NotAMacroBlock(number) => Error::NotAMacroBlock(number),
+                Keccak256ProofError::BlockNotFound(number) => Error::BlockNotFound(number),
+                Keccak256ProofError::TransactionNotFound(_)
+                | Keccak256ProofError::NotInTreeAt(..)
+                | Keccak256ProofError::NotProvable => {
+                    Error::InvalidKeccak256Parameters(error.to_string())
                 }
-            };
-
-            // Use the leaf index for proof generation
-            let transaction_index = epoch_based_index.index as usize;
-
-            // Generate the Keccak256 Merkle proof
-            let proof = blockchain
-                .history_store
-                .get_keccak256_proof(block_number, transaction_index, None)
-                .ok_or(Error::Keccak256ProofGenerationFailed)?;
-
-            log::debug!(
-                "[Keccak256 Proof Debug] Generated proof with {} sibling hashes",
-                proof.len()
-            );
-
-            // Log the proof hashes
-            let proof_hashes = proof.hashes();
-            for (i, hash) in proof_hashes.iter().enumerate() {
-                log::debug!(
-                    "[Keccak256 Proof Debug] Proof[{}]: 0x{}",
-                    i,
-                    hex::encode(hash.as_bytes())
-                );
-            }
-
-            // Compute the history root for verification
-            let computed_root = blockchain
-                .history_store
-                .get_keccak256_history_root(block_number, None)
-                .ok_or(Error::Keccak256HistoryNotFound)?;
-
-            log::debug!(
-                "[Keccak256 Proof Debug] Computed history root: 0x{}",
-                hex::encode(computed_root.as_bytes())
-            );
-
-            // Verify the proof by computing the root from the proof and transaction
-            let proof_root = proof.compute_root_sorted(&transaction);
-            let verified = proof_root == computed_root;
-
-            log::info!(
-                "[Keccak256 Proof Debug] Proof verification result: {} | Block: {} | Epoch: {} | Tx Index: {} | Expected Root: 0x{} | Computed Root: 0x{} | Tx Hash: {}",
-                if verified { "✓ VALID" } else { "✗ INVALID" },
-                block_number,
-                epoch_based_index.epoch_number,
-                transaction_index,
-                hex::encode(computed_root.as_bytes()),
-                hex::encode(proof_root.as_bytes()),
-                transaction.hash::<Keccak256Hash>()
-            );
-
-            if !verified {
-                log::error!(
-                    "[Keccak256 Proof Debug] PROOF VERIFICATION FAILED! This should never happen."
-                );
-            }
-
-            // Convert proof to RPC response format with hex-encoded hashes
-            let merkle_path_data = nimiq_rpc_interface::types::MerklePathData::from_path(
-                proof,
-                historic_transaction,
-                Some(blockchain.block_number()),
-            )
-            .ok_or_else(|| {
-                Error::InvalidKeccak256Parameters(
-                    "Failed to convert transaction to RPC format".to_string(),
-                )
             })?;
 
-            Ok(merkle_path_data.into())
-        } else {
-            Err(Error::NotSupportedForLightBlockchain)
-        }
+        // Convert proof to RPC response format with hex-encoded hashes
+        let merkle_path_data = nimiq_rpc_interface::types::MerklePathData::from_path(
+            served.proof,
+            served.historic_transaction,
+            Some(blockchain.block_number()),
+        )
+        .ok_or_else(|| {
+            Error::InvalidKeccak256Parameters(
+                "Failed to convert transaction to RPC format".to_string(),
+            )
+        })?;
+
+        Ok(merkle_path_data.into())
     }
 }
