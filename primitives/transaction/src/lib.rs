@@ -942,8 +942,10 @@ mod serde_derive {
                 validity_start_height: u32::from_be_bytes(validity_start_height),
                 network_id,
                 flags: TransactionFlags::empty(),
+                // Allocate the proof once. `serialize_to_vec` would reallocate several times
+                // for every transaction that is deserialized.
                 proof: SignatureProof::from(public_key, signature, webauthn_fields)
-                    .serialize_to_vec(),
+                    .serialize_to_exact_vec(),
                 valid: false,
             })
         }
