@@ -80,6 +80,18 @@ impl AccountTransactionVerification for BridgeContractVerifier {
 
         // Parse and verify the outgoing data from sender_data
         let data = OutgoingBridgeTransactionData::parse(transaction)?;
+
+        // The target signs its release inside `sender_data`. The transaction's own `proof` is
+        // left out of the hash and signed by nobody, so whoever relays a release could fill it and
+        // keep the hash, and every history node would store those bytes. It must be empty.
+        if !transaction.proof.is_empty() {
+            warn!(
+                proof_len = transaction.proof.len(),
+                "A release is signed in its sender data, its proof must be empty",
+            );
+            return Err(TransactionError::InvalidProof);
+        }
+
         data.verify(transaction)?;
 
         // Value must be non-zero (releasing funds)
