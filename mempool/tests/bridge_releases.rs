@@ -5,10 +5,12 @@
 //! once a block uses its nonce or overwrites the oracle slot its proof ends in. After a block, it
 //! checks a pending release again from what admitting it found, without its program or path.
 //! Another release to the same target replaces the pending one if it pays enough more.
+//! A copy of a release with bytes in its `proof` field is refused.
 
 use std::sync::Arc;
 
 use nimiq_block::Block;
+use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
 use nimiq_mempool::{config::MempoolConfig, mempool::Mempool, verify::VerifyErr};
 use nimiq_primitives::{
@@ -113,6 +115,36 @@ async fn the_mempool_holds_one_release_per_target() {
     );
 
     assert_eq!(pending(&mempool), sorted(vec![release, other_release]));
+}
+
+/// A copy of a release with bytes in its `proof` field has the release's hash, since the hash
+/// leaves that field out. If the mempool admitted it, whoever relays a release first could pad it,
+/// the signed release would then be refused as known, and blocks would carry the padding. The
+/// mempool refuses the copy, and admits the release as signed.
+#[test(tokio::test)]
+async fn the_mempool_refuses_a_release_with_bytes_in_its_proof() {
+    let chain = BridgeChain::new(10);
+    let burn = chain.burn(&address(&target()), AMOUNT, 1);
+    chain.push_block(vec![chain.update(vec![record_leaf(&burn)])]);
+    let mempool = mempool(&chain);
+
+    let release = chain.release(&target(), AMOUNT, burn, 0, &[]);
+    let mut padded = release.clone();
+    padded.proof = vec![0xAB; 90_000];
+    assert_eq!(padded.hash::<Blake2bHash>(), release.hash::<Blake2bHash>());
+
+    assert_eq!(
+        mempool.add_transaction(padded, None).await,
+        Err(VerifyErr::InvalidTransaction(
+            TransactionError::InvalidProof
+        )),
+    );
+    assert_eq!(mempool.add_transaction(release.clone(), None).await, Ok(()));
+
+    // Equality leaves `proof` out too, so compare it on its own.
+    let pending = pending(&mempool);
+    assert_eq!(pending, vec![release]);
+    assert!(pending[0].proof.is_empty());
 }
 
 /// Another release to a target replaces its pending release if it pays a fee higher by a tenth,
