@@ -36,6 +36,13 @@ impl AccountTransactionVerification for BridgeContractVerifier {
             return Err(TransactionError::InvalidForRecipient);
         }
 
+        // Nothing signals a bridge. A signaling creation would have value 0 and make an empty
+        // bridge.
+        if transaction.flags.contains(TransactionFlags::SIGNALING) {
+            warn!(?transaction, "Signaling transactions are not allowed");
+            return Err(TransactionError::InvalidForRecipient);
+        }
+
         if transaction
             .flags
             .contains(TransactionFlags::CONTRACT_CREATION)
@@ -51,10 +58,6 @@ impl AccountTransactionVerification for BridgeContractVerifier {
 
             let data = CreationTransactionData::parse(transaction)?;
             data.verify()?;
-        } else if transaction.flags.contains(TransactionFlags::SIGNALING) {
-            // Signaling transactions are not allowed for incoming to bridge
-            warn!(?transaction, "Signaling transactions are not allowed");
-            return Err(TransactionError::InvalidForRecipient);
         } else {
             // Regular incoming transaction (user locking funds)
             // No special validation needed - standard transaction rules apply
