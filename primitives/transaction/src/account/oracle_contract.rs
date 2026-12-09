@@ -37,7 +37,15 @@ impl AccountTransactionVerification for OracleContractVerifier {
             .flags
             .contains(TransactionFlags::CONTRACT_CREATION)
         {
-            // Contract creation transaction
+            // Contract creation transaction. A signaling one would have value 0 and make an empty
+            // oracle, which can't be stored.
+            if transaction.flags.contains(TransactionFlags::SIGNALING) {
+                warn!(
+                    "Signaling not allowed on creation for the following transaction:\n{:?}",
+                    transaction
+                );
+                return Err(TransactionError::InvalidForRecipient);
+            }
             if transaction.recipient != transaction.contract_creation_address() {
                 warn!(
                     "Recipient address must match contract creation address for the following transaction:\n{:?}",

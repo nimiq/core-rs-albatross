@@ -929,3 +929,94 @@ fn bridge_creation_requires_a_source_contract() {
         );
     }
 }
+
+/// A creation from `key`'s basic account with `flags` added, addressed and signed.
+fn signed_creation(
+    key: &KeyPair,
+    recipient_type: AccountType,
+    recipient_data: Vec<u8>,
+    value: Coin,
+    flags: TransactionFlags,
+) -> Transaction {
+    let mut tx = Transaction::new_contract_creation(
+        Address::from(&key.public),
+        AccountType::Basic,
+        vec![],
+        recipient_type,
+        recipient_data,
+        value,
+        Coin::ZERO,
+        1,
+        NetworkId::UnitAlbatross,
+    );
+    tx.flags |= flags;
+    tx.recipient = tx.contract_creation_address();
+    tx.proof = SignatureProof::from_ed25519(key.public, key.sign(&tx.serialize_content()))
+        .serialize_to_vec();
+    tx
+}
+
+/// A signaling transaction has value 0, so a signaling creation would make an empty contract: an
+/// oracle the accounts tree refuses to store, which panicked the node applying it, or an empty
+/// bridge. Neither contract takes the flag on creation, whatever the value.
+#[test]
+fn creation_refuses_the_signaling_flag() {
+    let key = key_pair();
+    let oracle = OracleCreationData {
+        owner: Address::from(&key.public),
+        hash_count: 1,
+        hash_algorithm: HashType::Blake2b,
+    };
+    let bridge = BridgeCreationData {
+        owner: Address::from(&key.public),
+        oracle_address: Address::from([4u8; 20]),
+        source_chain_id: 1,
+        chain_config: ChainConfig {
+            chain_id: 1,
+            hash_function: AnyHash::Keccak256(AnyHash32::from([0u8; 32])),
+            address_format: AddressFormat::Ethereum,
+            endianness: Endianness::LittleEndian,
+            block_time: std::time::Duration::from_secs(60),
+            validation_program: ValidationProgram::empty(),
+            max_proof_depth: 64,
+            source_contract: vec![0x5C; 20],
+        },
+    };
+    for (recipient_type, data, value) in [
+        (
+            AccountType::Oracle,
+            oracle.serialize_to_vec(),
+            oracle.deposit(),
+        ),
+        (
+            AccountType::Bridge,
+            bridge.serialize_to_vec(),
+            Coin::from_u64_unchecked(1),
+        ),
+    ] {
+        let creation =
+            |value, flags| signed_creation(&key, recipient_type, data.clone(), value, flags);
+
+        // Control: the same creation without the flag passes.
+        assert_eq!(
+            creation(value, TransactionFlags::empty()).verify(NetworkId::UnitAlbatross, ACTIVATION),
+            Ok(()),
+            "{recipient_type:?}"
+        );
+        assert_eq!(
+            creation(Coin::ZERO, TransactionFlags::SIGNALING)
+                .verify(NetworkId::UnitAlbatross, ACTIVATION),
+            Err(TransactionError::InvalidForRecipient),
+            "{recipient_type:?} with value 0"
+        );
+        // The flag itself is refused, not only the value it brings.
+        assert_eq!(
+            AccountType::verify_incoming_transaction(
+                &creation(value, TransactionFlags::SIGNALING),
+                ACTIVATION
+            ),
+            Err(TransactionError::InvalidForRecipient),
+            "{recipient_type:?} with value {value}"
+        );
+    }
+}
