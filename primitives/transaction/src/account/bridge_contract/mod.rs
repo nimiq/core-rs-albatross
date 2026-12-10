@@ -12,10 +12,11 @@ use crate::{
 // Module declarations
 mod core;
 pub mod decode_arithmetic;
+mod lock;
 pub mod structs;
 
-// Re-export everything from core and structs
-pub use self::{core::*, structs::*};
+// Re-export everything from core, lock and structs
+pub use self::{core::*, lock::*, structs::*};
 
 /// The verifier trait for a bridge contract. This only uses data available in the transaction.
 pub struct BridgeContractVerifier {}
@@ -59,8 +60,8 @@ impl AccountTransactionVerification for BridgeContractVerifier {
             let data = CreationTransactionData::parse(transaction)?;
             data.verify()?;
         } else {
-            // Regular incoming transaction (user locking funds)
-            // No special validation needed - standard transaction rules apply
+            // A lock. Its data is checked against the bridge's chain config when it is committed,
+            // since only the account holds the config.
         }
 
         Ok(())

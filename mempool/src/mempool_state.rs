@@ -12,7 +12,9 @@ use nimiq_primitives::{
     coin::Coin,
     trie::error::MerkleRadixTrieError,
 };
-use nimiq_transaction::{account::staking_contract::IncomingStakingTransactionData, Transaction};
+use nimiq_transaction::{
+    account::staking_contract::IncomingStakingTransactionData, Transaction, TransactionFlags,
+};
 
 #[cfg(feature = "metrics")]
 use crate::mempool_metrics::MempoolMetrics;
@@ -100,6 +102,7 @@ impl MempoolState {
         if tx.uses_small_order_key() {
             return Err(VerifyErr::SmallOrderKey);
         }
+        check_lock(blockchain, tx)?;
 
         let replaced = self.replaced_release(tx)?;
 
@@ -154,6 +157,9 @@ impl MempoolState {
             debug!(%tx_hash, "Refusing transaction that uses a small-order Ed25519 key");
             return Err(VerifyErr::SmallOrderKey);
         }
+
+        // Refuse a lock that its bridge refuses. Checked here for the same reason.
+        check_lock(blockchain, &tx)?;
 
         let replaced = self.replaced_release(&tx)?;
 
@@ -486,6 +492,23 @@ pub(crate) fn proof_of_knowledge_key(tx: &Transaction) -> Option<Address> {
             ..
         }) => Some(proof.compute_signer()),
         _ => None,
+    }
+}
+
+/// Refuses a lock that its bridge refuses: it would fail on chain and only cost its sender the fee.
+fn check_lock(blockchain: &Blockchain, tx: &Transaction) -> Result<(), VerifyErr> {
+    if tx.recipient_type != AccountType::Bridge
+        || tx.flags.contains(TransactionFlags::CONTRACT_CREATION)
+    {
+        return Ok(());
+    }
+    match blockchain.get_account_if_complete(&tx.recipient) {
+        Some(Account::Bridge(bridge)) => bridge
+            .check_lock(&tx.recipient_data)
+            .map_err(VerifyErr::InvalidLock),
+        // Any other account refuses the transaction for its type.
+        Some(_) => Ok(()),
+        None => Err(VerifyErr::NoConsensus),
     }
 }
 

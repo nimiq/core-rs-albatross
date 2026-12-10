@@ -13,7 +13,8 @@ use nimiq_transaction::account::bridge_contract::{
 };
 use nimiq_transaction::account::{
     bridge_contract::{
-        AnyMerkleProof, BridgeError, ChainConfig, OutgoingTransaction, ParsedBurnData,
+        AddressFormat, AnyMerkleProof, BridgeError, ChainConfig, EvmLock, LockError,
+        OutgoingTransaction, ParsedBurnData,
     },
     htlc_contract::AnyHash,
 };
@@ -189,6 +190,35 @@ impl BridgeContract {
             return Err(BurnRecordError::WrongBridge {
                 bridge: burn.bridge_address.clone(),
                 expected: bridge_address.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Checks that `recipient_data`, the data of a transfer to this bridge, is a lock that the
+    /// bridge's source contract can mint. Nothing else could ever mint it, and only a release, which
+    /// needs a burn of what was minted, moves NIM out of a bridge, so its sender would lose the
+    /// value for good.
+    ///
+    /// On an EVM source chain the lock is an [`EvmLock`] that names the bridge's source chain and
+    /// its source contract. Whether its nonce is the destination's next one is left to the sender,
+    /// since only the EVM chain knows. The bridge reads no lock for another address format.
+    pub fn check_lock(&self, recipient_data: &[u8]) -> Result<(), LockError> {
+        if self.chain_config.address_format != AddressFormat::Ethereum {
+            return Ok(());
+        }
+
+        let lock = EvmLock::parse(recipient_data)?;
+        if lock.chain_id != u64::from(self.source_chain_id) {
+            return Err(LockError::WrongChain {
+                chain_id: lock.chain_id,
+                expected: self.source_chain_id,
+            });
+        }
+        if lock.evm_bridge[..] != self.chain_config.source_contract[..] {
+            return Err(LockError::WrongBridge {
+                evm_bridge: hex::encode(lock.evm_bridge),
+                expected: hex::encode(&self.chain_config.source_contract),
             });
         }
         Ok(())
@@ -698,9 +728,12 @@ impl AccountTransactionInteraction for BridgeContract {
         _data_store: DataStoreWrite,
         tx_logger: &mut TransactionLog,
     ) -> Result<Option<AccountReceipt>, AccountError> {
-        // Regular incoming transactions to bridge (user locking funds)
-        // The transaction should have IncomingTransaction in recipient_data
-        // specifying the target chain and address
+        // A lock that nobody can mint fails, so that its sender keeps the value.
+        self.check_lock(&transaction.recipient_data)
+            .map_err(|error| {
+                log::debug!(%error, "Refusing a lock that cannot be minted");
+                AccountError::InvalidForRecipient
+            })?;
 
         // Increment bridge balance (user is locking funds)
         self.balance += transaction.value;
