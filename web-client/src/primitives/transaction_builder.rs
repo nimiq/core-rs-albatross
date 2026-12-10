@@ -743,8 +743,10 @@ impl TransactionBuilder {
     }
 
     /// Deposits `value` amount of luna (NIM's smallest unit) from the sender into a bridge contract,
-    /// locking it for transfer to the bridge's destination chain. The bridge contract does not
-    /// interpret `data`; the bridge relayer reads the destination of the deposit from it.
+    /// locking it for transfer to the bridge's destination chain. `data` says who may mint the
+    /// deposit there: a bridge whose source chain uses Ethereum addresses takes only the 56 bytes
+    /// of a lock naming its own source chain and contract, and refuses another. A bridge of another
+    /// address format does not interpret it.
     ///
     /// The returned transaction is not yet signed. You can sign it e.g. with `tx.sign(keyPair)`.
     ///

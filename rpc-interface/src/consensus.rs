@@ -662,9 +662,11 @@ pub trait ConsensusInterface {
     /// locking it for transfer to the bridge's destination chain. The deposit and the fee are paid
     /// by `wallet`.
     ///
-    /// `data` is a hex string that is stored in the transaction's recipient data. The bridge
-    /// contract does not interpret it; the off-chain relayer reads the destination of the deposit
-    /// from it.
+    /// `data` is a hex string that is stored in the transaction's recipient data and says who may
+    /// mint the deposit on the destination chain. A bridge whose source chain uses Ethereum
+    /// addresses takes only the 56 bytes of an `EvmLock` naming its own source chain and contract,
+    /// and the mempool refuses another deposit. A bridge of another address format does not
+    /// interpret it.
     async fn create_bridge_deposit_transaction(
         &self,
         wallet: Address,
