@@ -21,7 +21,7 @@ use nimiq_primitives::{
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_transaction::{
     account::{
-        bridge_contract::OutgoingBridgeTransactionData,
+        bridge_contract::{EvmLock, LockError, OutgoingBridgeTransactionData},
         htlc_contract::{AnyHash, AnyHash32, AnyHash64, HashType},
         oracle_contract::IncomingOracleTransactionData,
     },
@@ -101,6 +101,89 @@ pub fn chain_config() -> ChainConfig {
     }
 }
 
+/// [`chain_config`] for an EVM source chain, whose bridge takes only locks that its
+/// `SOURCE_CONTRACT` can mint.
+pub fn evm_chain_config() -> ChainConfig {
+    ChainConfig {
+        address_format: AddressFormat::Ethereum,
+        ..chain_config()
+    }
+}
+
+/// The `recipient_data` of a lock to an EVM chain: see [`EvmLock`].
+pub fn evm_lock_data(
+    nonce: u64,
+    destination: [u8; 20],
+    chain_id: u64,
+    evm_bridge: [u8; 20],
+) -> Vec<u8> {
+    EvmLock {
+        nonce,
+        destination,
+        chain_id,
+        evm_bridge,
+    }
+    .to_bytes()
+    .to_vec()
+}
+
+/// The lock that `SOURCE_CONTRACT` mints to `destination` as its first.
+pub fn mintable_evm_lock(destination: [u8; 20]) -> Vec<u8> {
+    evm_lock_data(1, destination, SOURCE_CHAIN_ID.into(), SOURCE_CONTRACT)
+}
+
+/// Locks to `destination` that `SOURCE_CONTRACT` never mints: what is wrong with each, its data,
+/// and why a bridge for [`evm_chain_config`] refuses it.
+pub fn unmintable_evm_locks(destination: [u8; 20]) -> Vec<(&'static str, Vec<u8>, LockError)> {
+    let mintable = mintable_evm_lock(destination);
+    let chain_id = u64::from(SOURCE_CHAIN_ID);
+    let wrong_chain = |chain_id| LockError::WrongChain {
+        chain_id,
+        expected: SOURCE_CHAIN_ID,
+    };
+    vec![
+        ("no data", vec![], LockError::WrongLength(0)),
+        (
+            "one byte short",
+            mintable[..EvmLock::SIZE - 1].to_vec(),
+            LockError::WrongLength(EvmLock::SIZE - 1),
+        ),
+        (
+            "one byte long",
+            [&mintable[..], &[0]].concat(),
+            LockError::WrongLength(EvmLock::SIZE + 1),
+        ),
+        (
+            "nonce 0",
+            evm_lock_data(0, destination, chain_id, SOURCE_CONTRACT),
+            LockError::ZeroNonce,
+        ),
+        (
+            "zero destination",
+            evm_lock_data(1, [0; 20], chain_id, SOURCE_CONTRACT),
+            LockError::ZeroDestination,
+        ),
+        (
+            "another chain",
+            evm_lock_data(1, destination, chain_id + 1, SOURCE_CONTRACT),
+            wrong_chain(chain_id + 1),
+        ),
+        (
+            "the bridge's chain id plus 2^32",
+            evm_lock_data(1, destination, chain_id + (1 << 32), SOURCE_CONTRACT),
+            wrong_chain(chain_id + (1 << 32)),
+        ),
+        (
+            "another EVM bridge",
+            evm_lock_data(1, destination, chain_id, [0xEE; 20]),
+            LockError::WrongBridge {
+                evm_bridge: hex::encode([0xEE; 20]),
+                expected: hex::encode(SOURCE_CONTRACT),
+            },
+        ),
+    ]
+}
+
 /// A burn record from `SOURCE_CONTRACT`, releasable by the bridge at `bridge`.
 pub fn burn_data(bridge: &Address, target: &Address, amount: u64, nonce: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(84);
@@ -154,12 +237,22 @@ pub fn create_bridge_tx(
     oracle: &Address,
     validity_start_height: u32,
 ) -> Transaction {
+    create_bridge_tx_with_config(owner, oracle, chain_config(), validity_start_height)
+}
+
+/// Like [`create_bridge_tx`], with `chain_config` instead of [`chain_config`].
+pub fn create_bridge_tx_with_config(
+    owner: &KeyPair,
+    oracle: &Address,
+    chain_config: ChainConfig,
+    validity_start_height: u32,
+) -> Transaction {
     TransactionBuilder::new_create_bridge(
         &funds(),
         Address::from(&owner.public),
         oracle.clone(),
         SOURCE_CHAIN_ID,
-        chain_config(),
+        chain_config,
         Coin::from_u64_unchecked(BRIDGE_DEPOSIT),
         Coin::ZERO,
         validity_start_height,
@@ -217,6 +310,17 @@ pub fn oracle_update_tx_with_fee(
 
 /// A user locking NIM into the bridge: a plain transfer whose recipient is the bridge contract.
 pub fn lock_tx(bridge: &Address, amount: u64, validity_start_height: u32) -> Transaction {
+    lock_tx_with_data(bridge, amount, 0, vec![], validity_start_height)
+}
+
+/// Like [`lock_tx`], carrying `data` and paying `fee`.
+pub fn lock_tx_with_data(
+    bridge: &Address,
+    amount: u64,
+    fee: u64,
+    data: Vec<u8>,
+    validity_start_height: u32,
+) -> Transaction {
     let sender = funds();
     let mut tx = Transaction::new_extended(
         Address::from(&sender.public),
@@ -224,9 +328,9 @@ pub fn lock_tx(bridge: &Address, amount: u64, validity_start_height: u32) -> Tra
         vec![],
         bridge.clone(),
         AccountType::Bridge,
-        vec![],
+        data,
         Coin::from_u64_unchecked(amount),
-        Coin::ZERO,
+        Coin::from_u64_unchecked(fee),
         validity_start_height,
         NetworkId::UnitAlbatross,
     );
@@ -336,6 +440,11 @@ pub struct BridgeChain {
 impl BridgeChain {
     /// Creates the oracle, with `hash_count` slots, and then the bridge, one block each.
     pub fn new(hash_count: u16) -> Self {
+        Self::with_chain_config(hash_count, chain_config())
+    }
+
+    /// Like [`Self::new`], with a bridge for `chain_config` instead of [`chain_config`].
+    pub fn with_chain_config(hash_count: u16, chain_config: ChainConfig) -> Self {
         let node = TemporaryBlockProducer::new_with_protocol_version(
             upgrades::v3::BRIDGE_ORACLE_CONTRACTS,
         );
@@ -344,7 +453,8 @@ impl BridgeChain {
 
         let create_oracle = create_oracle_tx(&owner, hash_count, validity_start_height);
         let oracle = create_oracle.recipient.clone();
-        let create_bridge = create_bridge_tx(&owner, &oracle, validity_start_height);
+        let create_bridge =
+            create_bridge_tx_with_config(&owner, &oracle, chain_config, validity_start_height);
         let bridge = create_bridge.recipient.clone();
 
         let chain = BridgeChain {

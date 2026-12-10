@@ -11,6 +11,7 @@ use nimiq_primitives::{
 };
 use nimiq_transaction::{
     account::{
+        bridge_contract::LockError,
         staking_contract::{verify_transaction_signature, IncomingStakingTransactionData},
         AccountTransactionVerification,
     },
@@ -57,6 +58,8 @@ pub enum VerifyErr {
         "A release to the same target is pending; replacing it needs a fee of at least {needed} NIM"
     )]
     FeeTooLowToReplace { needed: Coin },
+    #[error("Transaction is a lock that cannot be minted: {0}")]
+    InvalidLock(LockError),
 }
 
 /// Verifies a transaction and adds it to the mempool.

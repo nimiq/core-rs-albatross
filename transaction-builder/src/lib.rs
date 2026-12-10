@@ -1784,9 +1784,11 @@ impl TransactionBuilder {
     ///  - `key_pair`:              The key pair used to sign the transaction. The deposit and the
     ///                             fee are sent from the basic account belonging to this key pair.
     ///  - `bridge_address`:        The address of the bridge contract.
-    ///  - `data`:                  The recipient data read by the off-chain relayer, which
-    ///                             describes where the funds go on the destination chain. The
-    ///                             bridge contract itself does not interpret it.
+    ///  - `data`:                  The recipient data, which says who may mint the deposit on
+    ///                             the destination chain. A bridge whose source chain uses
+    ///                             Ethereum addresses takes only the 56 bytes of an `EvmLock`
+    ///                             naming its own source chain and contract. A bridge of another
+    ///                             address format does not interpret it.
     ///  - `value`:                 The value to deposit.
     ///  - `fee`:                   Transaction fee.
     ///  - `validity_start_height`: Block height from which this transaction is valid.
