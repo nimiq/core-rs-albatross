@@ -116,10 +116,10 @@ impl NetworkInfo {
 /// yet return `None`, in which case clients behave exactly as without checkpoints.
 fn checkpoint_for_network(network_id: NetworkId) -> Option<HardcodedElection> {
     match network_id {
-        // Election block #66787200 (2026-11-13), refreshed per release from a trusted node.
+        // Election block #67953600 (2026-11-26), refreshed per release from a trusted node.
         NetworkId::MainAlbatross => Some(HardcodedElection {
-            block_number: 66_787_200,
-            hash: "89f49afa32ce65c87d3847554a8f796fe95d087ffaaee407fbc695564329b912"
+            block_number: 67_953_600,
+            hash: "f4cb12d4d526bcc70d2d7a3565bc3aad41e85814ef60e5eee479ee6ed348bd0d"
                 .parse()
                 .expect("valid checkpoint hash"),
         }),
