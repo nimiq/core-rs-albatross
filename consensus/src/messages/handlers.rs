@@ -411,6 +411,10 @@ impl<N: Network> Handle<N, BlockchainProxy> for RequestHead {
     }
 }
 
+/// The most a state chunk response takes, half the smallest response size a peer must accept.
+#[cfg(feature = "full")]
+const MAX_CHUNK_BYTES: usize = nimiq_network_interface::network::MIN_SUPPORTED_RESP_SIZE / 2;
+
 #[cfg(feature = "full")]
 impl<N: Network> Handle<N, Arc<RwLock<Blockchain>>> for RequestChunk {
     fn handle(&self, _peer_id: N::PeerId, blockchain: &Arc<RwLock<Blockchain>>) -> ResponseChunk {
@@ -422,11 +426,13 @@ impl<N: Network> Handle<N, Arc<RwLock<Blockchain>>> for RequestChunk {
             return ResponseChunk::IncompleteState;
         }
 
-        // Request a chunk of the accounts state starting at the specified key,
-        // up to the defined limit (bounded by the protocol maximum).
-        let chunk = blockchain_rg.state.accounts.get_chunk(
+        // Request a chunk of the accounts state starting at the specified key, up to the
+        // defined limit (bounded by the protocol maximum), and with fewer items if they would
+        // not fit a response. Requesters accept a shorter chunk.
+        let chunk = blockchain_rg.state.accounts.get_chunk_within(
             self.start_key.clone(),
             cmp::min(self.limit, Policy::state_chunks_max_size()) as usize,
+            MAX_CHUNK_BYTES,
             Some(&txn),
         );
         ResponseChunk::Chunk(Chunk {

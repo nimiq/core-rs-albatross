@@ -39,11 +39,13 @@ nimiq-vrf = { workspace = true }
 
 [dev-dependencies]
 hex = "0.4"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3.27"
 
 nimiq-genesis-builder = { workspace = true }
 nimiq-test-log = { workspace = true }
 nimiq-test-utils = { workspace = true }
+nimiq-transaction-builder = { workspace = true }
 
 [features]
 accounts = ["interaction-traits", "nimiq-database", "nimiq-trie"]

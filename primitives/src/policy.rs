@@ -69,8 +69,10 @@ impl Policy {
 
     // Maximum lengths for transaction sender_data and recipient_data fields used during deserialization.
     /// Maximum size for the sender data field of the transactions.
-    /// The only transactions using this field are RemoveStake and Delete Validator.
-    pub const MAX_TX_SENDER_DATA_SIZE: usize = 1;
+    /// Used by RemoveStake, Delete Validator, and Bridge transactions.
+    /// Bridge transactions can have large sender data (burn proof + Merkle proof + oracle index + signature).
+    /// Typical bridge transaction: ~541 bytes. Maximum realistic: ~3,141 bytes (2KB burn tx + 32-level Merkle proof).
+    pub const MAX_TX_SENDER_DATA_SIZE: usize = 5_000;
     /// Maximum size for the recipient data field of the transactions.
     /// This is used by the HTLC, Vesting and staking contract transactions. Basic transactions are allowed to use it as well.
     /// The biggest transactions are the create validator and update validator with a web auth signature.
@@ -82,6 +84,9 @@ impl Policy {
     pub const MAX_MERKLE_PATH_SIZE: usize = 1029;
     /// Maximum size for the total web auth fields.
     pub const MAX_SUPPORTED_WEB_AUTH_SIZE: usize = 512;
+    /// Maximum number of operations in a bridge's validation program. An operation copies at most
+    /// the whole payload, so this bounds the work of every release.
+    pub const MAX_BRIDGE_PROGRAM_OPERATIONS: usize = 64;
 
     /// Number of available validator slots. Note that a single validator may own several validator slots.
     pub const SLOTS: u16 = 512;
@@ -140,6 +145,20 @@ impl Policy {
     /// The validator's balance can go below this amount only once retired and only in case the validator
     /// deletion fails and thus a fee gets deducted from it.
     pub const VALIDATOR_DEPOSIT: u64 = 10_000_000_000;
+
+    /// The deposit an oracle contract locks per slot of its ring buffer, in Lunas (1 NIM =
+    /// 100,000 Lunas), so 1,000 NIM. Each slot can become a leaf of the accounts tree, so this
+    /// prices the state an oracle holds. Withdrawing the deposit deletes the slots it paid for.
+    pub const ORACLE_SLOT_DEPOSIT: u64 = 100_000_000;
+
+    /// The most slots an oracle contract's ring buffer can have. A burn proof's path stays valid
+    /// for `hash_count` writes of the oracle, which at one write a minute is over 8 hours here.
+    pub const ORACLE_MAX_HASH_COUNT: u16 = 500;
+
+    /// The most slots one withdrawal from an oracle contract deletes. A withdrawal deletes the
+    /// written slots the remaining deposit no longer pays for, so a large oracle is withdrawn in
+    /// several transactions.
+    pub const ORACLE_SLOTS_PER_WITHDRAWAL: u16 = 50;
 
     /// The stake necessary to create a staker in Lunas (1 NIM = 100,000 Lunas).
     /// This minimum is applied to the amount of:

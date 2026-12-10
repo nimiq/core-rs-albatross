@@ -3,7 +3,7 @@ use nimiq_consensus::consensus::consensus_proxy::ConsensusSyncStatus;
 use nimiq_hash::Blake2bHash;
 use nimiq_keys::Address;
 use nimiq_primitives::coin::Coin;
-use nimiq_transaction::account::htlc_contract::{AnyHash, PreImage};
+use nimiq_transaction::account::htlc_contract::{AnyHash, HashType, PreImage};
 
 use crate::types::{RPCResult, Transaction, ValidityStartHeight};
 
@@ -601,6 +601,208 @@ pub trait ConsensusInterface {
         recipient: Address,
         fee: Coin,
         value: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction creating a new bridge contract.
+    async fn create_new_bridge_transaction(
+        &self,
+        wallet: Address,
+        owner: Address,
+        oracle_address: Address,
+        source_chain_id: u32,
+        chain_config: String,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction creating a new bridge contract to the network.
+    async fn send_new_bridge_transaction(
+        &self,
+        wallet: Address,
+        owner: Address,
+        oracle_address: Address,
+        source_chain_id: u32,
+        chain_config: String,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction creating a new oracle contract.
+    ///
+    /// `hash_algorithm` is the algorithm of every value the oracle will store: `blake2b`,
+    /// `sha256`, `sha512` or `keccak256`. It cannot be changed later.
+    async fn create_new_oracle_transaction(
+        &self,
+        wallet: Address,
+        owner: Address,
+        hash_count: u16,
+        hash_algorithm: HashType,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction creating a new oracle contract to the network. See
+    /// `create_new_oracle_transaction` for the parameters.
+    async fn send_new_oracle_transaction(
+        &self,
+        wallet: Address,
+        owner: Address,
+        hash_count: u16,
+        hash_algorithm: HashType,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction that deposits `value` into an existing bridge contract,
+    /// locking it for transfer to the bridge's destination chain. The deposit and the fee are paid
+    /// by `wallet`.
+    ///
+    /// `data` is a hex string that is stored in the transaction's recipient data. The bridge
+    /// contract does not interpret it; the off-chain relayer reads the destination of the deposit
+    /// from it.
+    async fn create_bridge_deposit_transaction(
+        &self,
+        wallet: Address,
+        bridge_address: Address,
+        data: String,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction that deposits `value` into an existing bridge contract to the network.
+    /// See `create_bridge_deposit_transaction` for the parameters.
+    async fn send_bridge_deposit_transaction(
+        &self,
+        wallet: Address,
+        bridge_address: Address,
+        data: String,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction that releases funds from a bridge contract against a proof
+    /// that the corresponding tokens were burned on the source chain.
+    ///
+    /// `target_wallet` must be the target address encoded in the burn transaction. It signs the
+    /// burn proof and receives the funds. Anyone may submit the signed release. The fee is taken
+    /// from the burned amount, so the target needs no funds.
+    ///
+    /// - `value` is what `target_wallet` receives. `value + fee` must equal the amount encoded in
+    ///   the burn transaction, and `value` must not be zero, so the fee must be less than that
+    ///   amount.
+    /// - `burn_transaction_data` is the raw burn transaction as a hex string.
+    /// - `merkle_proof` is a hex-encoded, serialized `AnyMerkleProof` of the burn transaction.
+    /// - `oracle_state_index` is the index of the oracle state the proof is verified against.
+    async fn create_bridge_release_transaction(
+        &self,
+        target_wallet: Address,
+        bridge_address: Address,
+        burn_transaction_data: String,
+        merkle_proof: String,
+        oracle_state_index: u64,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction that releases funds from a bridge contract to the network. See
+    /// `create_bridge_release_transaction` for the parameters.
+    ///
+    /// If the node has the full state, the burn transaction is checked against the bridge first,
+    /// so that a release that would fail is not broadcast.
+    async fn send_bridge_release_transaction(
+        &self,
+        target_wallet: Address,
+        bridge_address: Address,
+        burn_transaction_data: String,
+        merkle_proof: String,
+        oracle_state_index: u64,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction that appends `hashes` to an existing oracle contract.
+    /// The update is signed by `owner_wallet`, while the fee is paid by `sender_wallet`.
+    /// All hashes must use the oracle's hash algorithm.
+    async fn create_update_oracle_transaction(
+        &self,
+        sender_wallet: Address,
+        owner_wallet: Address,
+        oracle_address: Address,
+        hashes: Vec<AnyHash>,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction that appends `hashes` to an existing oracle contract to the network.
+    /// See `create_update_oracle_transaction` for the parameters.
+    async fn send_update_oracle_transaction(
+        &self,
+        sender_wallet: Address,
+        owner_wallet: Address,
+        oracle_address: Address,
+        hashes: Vec<AnyHash>,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction that transfers ownership of an existing oracle contract to
+    /// `new_owner`. The change is signed by `owner_wallet`, the current owner, while the fee is paid
+    /// by `sender_wallet`.
+    async fn create_change_oracle_owner_transaction(
+        &self,
+        sender_wallet: Address,
+        owner_wallet: Address,
+        oracle_address: Address,
+        new_owner: Address,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction that transfers ownership of an existing oracle contract to the network.
+    /// See `create_change_oracle_owner_transaction` for the parameters.
+    async fn send_change_oracle_owner_transaction(
+        &self,
+        sender_wallet: Address,
+        owner_wallet: Address,
+        oracle_address: Address,
+        new_owner: Address,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<Blake2bHash, (), Self::Error>;
+
+    /// Returns a serialized transaction that withdraws `value` of an oracle contract's deposit to
+    /// `recipient`. The transaction is signed by `owner_wallet`, and `fee` must be zero. A
+    /// withdrawal below the deposit closes the oracle, and each deletes at most 50 of its written
+    /// slots, so a large oracle is withdrawn in several transactions; the one that takes the last
+    /// of the balance deletes the contract.
+    async fn create_delete_oracle_transaction(
+        &self,
+        owner_wallet: Address,
+        oracle_address: Address,
+        recipient: Address,
+        value: Coin,
+        fee: Coin,
+        validity_start_height: ValidityStartHeight,
+    ) -> RPCResult<String, (), Self::Error>;
+
+    /// Sends a transaction that withdraws the deposit of an oracle contract to the network. See
+    /// `create_delete_oracle_transaction` for the parameters.
+    async fn send_delete_oracle_transaction(
+        &self,
+        owner_wallet: Address,
+        oracle_address: Address,
+        recipient: Address,
+        value: Coin,
+        fee: Coin,
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<Blake2bHash, (), Self::Error>;
 }
