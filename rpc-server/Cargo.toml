@@ -55,3 +55,10 @@ nimiq-transaction-builder = { workspace = true, features = [
 nimiq-utils = { workspace = true, features = ["otp"] }
 nimiq-validator = { workspace = true }
 nimiq-wallet = { workspace = true, features = ["store"] }
+
+[dev-dependencies]
+tokio = { version = "1.52", features = ["macros", "rt"] }
+
+nimiq-test-log = { workspace = true }
+nimiq-test-utils = { workspace = true }
+nimiq-utils = { workspace = true, features = ["merkle"] }

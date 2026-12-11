@@ -4282,6 +4282,7 @@ dependencies = [
  "serde",
  "sha2 0.11.1",
  "subtle",
+ "tiny-keccak",
 ]
 
 [[package]]
@@ -4739,6 +4740,7 @@ dependencies = [
  "nimiq-primitives",
  "nimiq-serde",
  "nimiq-transaction",
+ "nimiq-utils",
  "nimiq-vrf",
  "serde",
  "serde_json",
@@ -4771,6 +4773,8 @@ dependencies = [
  "nimiq-primitives",
  "nimiq-rpc-interface",
  "nimiq-serde",
+ "nimiq-test-log",
+ "nimiq-test-utils",
  "nimiq-transaction",
  "nimiq-transaction-builder",
  "nimiq-utils",
@@ -7232,6 +7236,15 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tiny-keccak"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9d3793400a45f954c52e73d068316d76b6f4e36977e3fcebb13a2721e80237"
+dependencies = [
+ "crunchy",
 ]
 
 [[package]]

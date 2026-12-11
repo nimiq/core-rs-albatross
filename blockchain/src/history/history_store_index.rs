@@ -9,7 +9,7 @@ use nimiq_database::{
     traits::{Database, DupReadCursor, ReadCursor, ReadTransaction, WriteCursor, WriteTransaction},
 };
 use nimiq_genesis::NetworkId;
-use nimiq_hash::Blake2bHash;
+use nimiq_hash::{Blake2bHash, Keccak256Hash};
 use nimiq_keys::Address;
 use nimiq_mmr::{error::Error as MMRError, mmr::proof::SizeProof};
 use nimiq_primitives::policy::Policy;
@@ -19,6 +19,7 @@ use nimiq_transaction::{
     inherent::Inherent,
     EquivocationLocator,
 };
+use nimiq_utils::merkle::MerklePath;
 
 use super::{
     interface::HistoryInterface,
@@ -49,9 +50,9 @@ pub struct HistoryStoreIndex {
 
 impl HistoryStoreIndex {
     /// Creates a new HistoryStore.
-    pub fn new(db: MdbxDatabase, network_id: NetworkId) -> Self {
+    pub fn new(db: MdbxDatabase, network_id: NetworkId, kecaak256_proofs: bool) -> Self {
         let index = HistoryStoreIndex {
-            history_store: HistoryStore::new(db.clone(), network_id),
+            history_store: HistoryStore::new(db.clone(), network_id, kecaak256_proofs),
             db,
             tx_hash_table: TxHashTable,
             address_table: AddressTable,
@@ -567,6 +568,25 @@ impl HistoryInterface for HistoryStoreIndex {
 
         Some(())
     }
+
+    fn get_keccak256_history_root(
+        &self,
+        block_number: u32,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<Keccak256Hash> {
+        self.history_store
+            .get_keccak256_history_root(block_number, txn_option)
+    }
+
+    fn get_keccak256_proof(
+        &self,
+        block_number: u32,
+        transaction_index: usize,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<MerklePath<Keccak256Hash>> {
+        self.history_store
+            .get_keccak256_proof(block_number, transaction_index, txn_option)
+    }
 }
 
 /// An iterator over the transaction hashes in the `AddressTable` table.
@@ -626,6 +646,15 @@ impl HistoryIndexInterface for HistoryStoreIndex {
 
         self.history_store
             .get_historic_tx(leaf.epoch_number, leaf.index, Some(&txn))
+    }
+
+    /// Returns the epoch number and leaf index corresponding to the given transaction hash.
+    fn get_leaf_index_by_tx_hash(
+        &self,
+        raw_tx_hash: &Blake2bHash,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<EpochBasedIndex> {
+        self.get_leaf_indices_by_tx_hash(raw_tx_hash, txn_option)
     }
 
     /// Returns a vector containing all transaction (and reward inherents) hashes corresponding to the given
@@ -708,7 +737,7 @@ mod tests {
 
         // Store the transactions without an index, with the oversized one last
         {
-            let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+            let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
             let mut txn = env.write_transaction();
             history_store
                 .add_to_history(&mut txn, block_number, &hist_txs)
@@ -717,7 +746,7 @@ mod tests {
         }
 
         // Opening the index rebuilds it, which reads the oversized transaction
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
         let mut txn = env.write_transaction();
         assert_eq!(
             history_store.get_hist_tx_by_hash(&oversized.tx_hash(), Some(&txn)),
@@ -748,7 +777,7 @@ mod tests {
     fn prove_num_leaves_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         let mut txn = env.write_transaction();
         let history_root_initial = history_store.get_history_tree_root(0, Some(&txn)).unwrap();
@@ -833,7 +862,7 @@ mod tests {
     fn length_at_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let ext_0 = create_transaction(1, 0);
@@ -861,7 +890,7 @@ mod tests {
     fn transaction_in_validity_window_matches_protocol_validity() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         let first_inclusion_block = Policy::genesis_block_number() + 1;
         let validity_start_height = first_inclusion_block + Policy::blocks_per_batch();
@@ -900,7 +929,7 @@ mod tests {
     fn get_root_from_hist_txs_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -928,7 +957,7 @@ mod tests {
     fn get_hist_tx_by_hash_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -976,7 +1005,7 @@ mod tests {
         let genesis_block_number = Policy::genesis_block_number();
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1136,7 +1165,7 @@ mod tests {
         let genesis_block_number = Policy::genesis_block_number();
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1240,7 +1269,7 @@ mod tests {
     fn get_num_historic_transactions_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1268,7 +1297,7 @@ mod tests {
     fn get_tx_hashes_by_address_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1343,7 +1372,7 @@ mod tests {
     fn prove_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1415,7 +1444,7 @@ mod tests {
     fn prove_empty_tree_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         let txn = env.write_transaction();
 
@@ -1437,7 +1466,7 @@ mod tests {
         let genesis_block_number = Policy::genesis_block_number();
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStoreIndex::new(env.clone(), NetworkId::UnitAlbatross, false);
         let mut txn = env.write_transaction();
 
         for i in genesis_block_number..=(16 * Policy::blocks_per_batch() + genesis_block_number) {

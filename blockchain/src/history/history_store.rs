@@ -13,7 +13,7 @@ use nimiq_database::{
     },
 };
 use nimiq_genesis::NetworkId;
-use nimiq_hash::{Blake2bHash, Hash};
+use nimiq_hash::{Blake2bHash, Hash, HashOutput, Keccak256Hash, Keccak256Hasher};
 use nimiq_mmr::{
     error::Error as MMRError,
     mmr::{position::leaf_number_to_index, proof::SizeProof, MerkleMountainRange},
@@ -27,8 +27,9 @@ use nimiq_transaction::{
     },
     history_proof::HistoryTreeProof,
     inherent::Inherent,
-    EquivocationLocator,
+    EquivocationLocator, Transaction,
 };
+use nimiq_utils::merkle::MerklePath;
 
 use super::{
     interface::HistoryInterface,
@@ -71,11 +72,14 @@ pub struct HistoryStore {
 
     /// The network ID. It determines if this is the mainnet or one of the testnets.
     pub(crate) network_id: NetworkId,
+
+    /// Keccak256 merkle tree computation and proofs enabled
+    pub(crate) keccak256_proofs: bool,
 }
 
 impl HistoryStore {
     /// Creates a new HistoryStore.
-    pub fn new(db: MdbxDatabase, network_id: NetworkId) -> Self {
+    pub fn new(db: MdbxDatabase, network_id: NetworkId, keccak256_proofs: bool) -> Self {
         let store = HistoryStore {
             validity_store: Some(ValidityStore::new(db.clone())),
             db,
@@ -84,6 +88,7 @@ impl HistoryStore {
             hist_tx_table: HistoricTransactionTable,
             oversized_tx_table: OversizedHistoricTransactionTable,
             last_leaf_table: LastLeafTable,
+            keccak256_proofs,
         };
 
         store.create_tables();
@@ -92,7 +97,11 @@ impl HistoryStore {
     }
 
     /// Creates a new HistoryStore.
-    pub fn new_pre_genesis(db: MdbxDatabase, network_id: NetworkId) -> Self {
+    pub fn new_pre_genesis(
+        db: MdbxDatabase,
+        network_id: NetworkId,
+        keccak256_proofs: bool,
+    ) -> Self {
         let store = HistoryStore {
             validity_store: None,
             db,
@@ -101,6 +110,7 @@ impl HistoryStore {
             hist_tx_table: HistoricTransactionTable,
             oversized_tx_table: OversizedHistoricTransactionTable,
             last_leaf_table: LastLeafTable,
+            keccak256_proofs,
         };
 
         store.create_tables();
@@ -936,6 +946,223 @@ impl HistoryInterface for HistoryStore {
 
         (first, last)
     }
+
+    /// Gets the Keccak256 history root for a macro block (election or checkpoint).
+    ///
+    /// This method computes a Keccak256-based Merkle tree root **on-demand** from stored
+    /// historic transactions. Unlike the Blake2b MMR which is stored persistently, the
+    /// Keccak256 Merkle tree is built in-memory and discarded after computation.
+    ///
+    /// # On-Demand Computation Approach
+    ///
+    /// The Keccak256 Merkle tree is not stored in the database. Instead:
+    /// 1. Historic transactions are retrieved from the existing database
+    /// 2. Each transaction is hashed with Keccak256
+    /// 3. Hashes are sorted lexicographically to create a canonical tree structure
+    /// 4. The Merkle root is computed from the sorted hashes
+    /// 5. The tree is discarded after returning the root
+    ///
+    /// This approach:
+    /// - Eliminates storage overhead (no duplicate tree structures)
+    /// - Ensures consistency with the Blake2b MMR (same transaction data)
+    /// - Enables Ethereum-compatible verification without database migrations
+    ///
+    /// # Sorted Merkle Tree Structure
+    ///
+    /// The Merkle tree uses lexicographically sorted hashes at each level:
+    /// - At each level, sibling hashes are sorted before hashing
+    /// - Hash computation: `keccak256(min(left, right) || max(left, right))`
+    /// - This eliminates the need for left/right position metadata in proofs
+    /// - Makes proofs more compact and compatible with Ethereum tooling
+    ///
+    /// # Macro Block Availability
+    ///
+    /// Keccak256 roots are available for **all macro blocks**:
+    /// - **Election blocks**: Mark the end of an epoch and elect new validators
+    /// - **Checkpoint blocks**: Intermediate macro blocks within an epoch
+    ///
+    /// Both types use the same epoch's transaction data for root computation.
+    fn get_keccak256_history_root(
+        &self,
+        block_number: u32,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<Keccak256Hash> {
+        // Check that keccak256 proofs support is enabled
+        if !self.keccak256_proofs {
+            return None;
+        }
+        // Verify the block number is a macro block
+        if !Policy::is_macro_block_at(block_number) {
+            return None;
+        }
+
+        let txn = txn_option.or_new(&self.db);
+
+        // Determine epoch number from block number
+        let epoch_number = Policy::epoch_at(block_number);
+
+        // Get the number of transactions up to this block (inclusive)
+        let num_txs = self.num_epoch_transactions_before(block_number, Some(&txn));
+
+        // If there are no transactions, return None
+        if num_txs == 0 {
+            return None;
+        }
+
+        // Retrieve transactions up to the block number from database
+        let txs: Vec<Transaction> = self
+            .get_historic_txns(epoch_number, 0..num_txs as u32, Some(&txn))
+            .iter()
+            .filter_map(|historic_tx| {
+                if historic_tx.is_not_basic() {
+                    None
+                } else {
+                    match historic_tx.unwrap_basic() {
+                        nimiq_transaction::ExecutedTransaction::Ok(transaction) => {
+                            Some(transaction)
+                        }
+                        nimiq_transaction::ExecutedTransaction::Err(_) => None,
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        // Hash each transaction with Keccak256
+        let mut hashes: Vec<Keccak256Hash> = Vec::with_capacity(txs.len());
+        for tx in &txs {
+            hashes.push(tx.hash());
+        }
+
+        // Sort hashes to create a canonical Merkle tree structure
+        // This eliminates the need for left/right metadata in proofs
+        hashes.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+
+        // Compute root from sorted hashes using sorted Merkle tree algorithm
+        // This is compatible with OpenZeppelin's MerkleProof.verify()
+        let root = nimiq_utils::merkle::compute_root_from_hashes_sorted::<Keccak256Hash>(&hashes);
+
+        Some(root.into_owned())
+    }
+
+    /// Generates a Keccak256-based Merkle proof for a specific transaction.
+    ///
+    /// This method generates a Merkle proof **on-demand** by rebuilding the Keccak256
+    /// Merkle tree from stored historic transactions. The proof can be used to verify
+    /// that a transaction is included in the epoch's history using Ethereum-compatible
+    /// tools and libraries.
+    ///
+    /// # On-Demand Proof Generation
+    ///
+    /// The proof generation process:
+    /// 1. Retrieve all historic transactions for the epoch from database
+    /// 2. Hash each transaction with Keccak256
+    /// 3. Sort hashes lexicographically (same as root computation)
+    /// 4. Build the Merkle tree in-memory
+    /// 5. Generate the proof path from leaf to root
+    /// 6. Return the proof and discard the tree
+    ///
+    /// # Proof Structure
+    ///
+    /// The returned `MerklePath` contains:
+    /// - A sequence of sibling hashes needed to compute the root
+    /// - No left/right position metadata (due to sorted tree structure)
+    ///
+    /// To verify the proof:
+    /// 1. Start with the transaction hash (leaf)
+    /// 2. For each sibling hash: sort current and sibling, then hash the concatenation
+    /// 3. Compare the final computed hash with the root
+    ///
+    /// # Important: Transaction Ordering
+    ///
+    /// The `transaction_index` refers to the **original transaction order** in the epoch,
+    /// not the sorted order. The method:
+    /// 1. Retrieves the transaction at the original index
+    /// 2. Sorts all transactions by hash
+    /// 3. Generates the proof for the transaction in its sorted position
+    ///
+    /// This ensures the proof is valid against the sorted Merkle tree root.
+    fn get_keccak256_proof(
+        &self,
+        block_number: u32,
+        transaction_index: usize,
+        txn_option: Option<&MdbxReadTransaction>,
+    ) -> Option<MerklePath<Keccak256Hash>> {
+        // Check that keccak256 proofs support is enabled
+        if !self.keccak256_proofs {
+            return None;
+        }
+        // Verify the block number is a macro block (election or checkpoint)
+        if !Policy::is_macro_block_at(block_number) {
+            return None;
+        }
+
+        let txn = txn_option.or_new(&self.db);
+
+        // Determine epoch from block number
+        let epoch_number = Policy::epoch_at(block_number);
+
+        // Get the number of transactions up to this block (inclusive)
+        let num_txs = self.num_epoch_transactions_before(block_number, Some(&txn));
+
+        // Check if transaction_index is valid
+        if transaction_index >= num_txs {
+            return None;
+        }
+
+        // Retrieve historic transactions up to the block number from database.
+        // Fetched once and reused below; scanning the whole epoch twice per request
+        // is an unnecessary I/O amplification on this network/RPC-reachable path.
+        let hist_txs = self.get_historic_txns(epoch_number, 0..num_txs as u32, Some(&txn));
+
+        // Get the transaction at transaction_index before sorting
+        let target_tx = hist_txs[transaction_index].clone();
+        let target_tx = if target_tx.is_not_basic() {
+            return None;
+        } else {
+            match target_tx.unwrap_basic() {
+                nimiq_transaction::ExecutedTransaction::Ok(transaction) => transaction,
+                nimiq_transaction::ExecutedTransaction::Err(_) => return None,
+            }
+        };
+
+        // Reuse the already-fetched historic transactions instead of re-scanning the epoch.
+        let txs: Vec<Transaction> = hist_txs
+            .iter()
+            .filter_map(|historic_tx| {
+                if historic_tx.is_not_basic() {
+                    None
+                } else {
+                    match historic_tx.unwrap_basic() {
+                        nimiq_transaction::ExecutedTransaction::Ok(transaction) => {
+                            Some(transaction)
+                        }
+                        nimiq_transaction::ExecutedTransaction::Err(_) => None,
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        // Hash each transaction with Keccak256 and create pairs of (hash, transaction)
+        let mut tx_hash_pairs: Vec<(Keccak256Hash, Transaction)> =
+            Vec::with_capacity(hist_txs.len());
+        for tx in txs {
+            let hash = tx.hash();
+            tx_hash_pairs.push((hash, tx));
+        }
+
+        // Sort by hash to create a canonical Merkle tree structure
+        tx_hash_pairs.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+
+        // Extract sorted transactions
+        let sorted_txs: Vec<Transaction> = tx_hash_pairs.iter().map(|(_, tx)| tx.clone()).collect();
+
+        // Generate proof using sorted Merkle tree algorithm for OpenZeppelin compatibility
+        let proof = MerklePath::new_sorted::<Keccak256Hasher, Transaction>(&sorted_txs, target_tx);
+
+        Some(proof)
+    }
 }
 
 #[cfg(test)]
@@ -955,7 +1182,7 @@ mod tests {
     fn oversized_transactions_are_stored_separately() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
         let block_number_1 = Policy::genesis_block_number() + 1;
         let block_number_2 = block_number_1 + 1;
         let epoch_number = Policy::epoch_at(block_number_1);
@@ -1063,7 +1290,7 @@ mod tests {
     fn prove_num_leaves_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         let mut txn = env.write_transaction();
         let history_root_initial = history_store.get_history_tree_root(0, Some(&txn)).unwrap();
@@ -1148,7 +1375,7 @@ mod tests {
     fn prove_chunk_clamps_overflowing_chunk_indices() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let ext_0 = create_transaction(3, 0);
@@ -1182,7 +1409,7 @@ mod tests {
     fn length_at_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let ext_0 = create_transaction(1, 0);
@@ -1210,7 +1437,7 @@ mod tests {
     fn transaction_in_validity_window_matches_protocol_validity() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         let first_inclusion_block = Policy::genesis_block_number() + 1;
         let validity_start_height = first_inclusion_block + Policy::blocks_per_batch();
@@ -1255,7 +1482,7 @@ mod tests {
     #[test]
     fn reverting_the_only_tracked_block_frees_its_transactions() {
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         let block_number = Policy::genesis_block_number() + 1;
         let hist_tx = create_transaction_with_validity_start(block_number, 0, block_number);
@@ -1283,7 +1510,7 @@ mod tests {
     fn get_root_from_hist_txs_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1312,7 +1539,7 @@ mod tests {
         let genesis_block_number = Policy::genesis_block_number();
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1472,7 +1699,7 @@ mod tests {
         let genesis_block_number = Policy::genesis_block_number();
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1576,7 +1803,7 @@ mod tests {
     fn get_num_historic_transactions_works() {
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
 
         // Create historic transactions.
         let hist_txs = gen_hist_txs();
@@ -1605,7 +1832,7 @@ mod tests {
         let genesis_block_number = Policy::genesis_block_number();
         // Initialize History Store.
         let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
-        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross);
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, false);
         let mut txn = env.write_transaction();
 
         for i in genesis_block_number..=(16 * Policy::blocks_per_batch() + genesis_block_number) {
@@ -1792,5 +2019,510 @@ mod tests {
         vec![
             ext_0, ext_1, ext_2, ext_3, ext_4, ext_5, ext_6, ext_7, ext_8, ext_9, ext_10,
         ]
+    }
+
+    #[test]
+    fn keccak256_history_root_for_election_macro_blocks() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions.
+        let hist_txs = gen_hist_txs();
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs[..3]);
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number() + 2, &hist_txs[3..]);
+
+        // Get the election block number for epoch 0
+        let election_block = Policy::election_block_of(0).unwrap();
+
+        // Verify we can get Keccak256 root for election macro block
+        let keccak_root = history_store.get_keccak256_history_root(election_block, Some(&txn));
+        assert!(
+            keccak_root.is_some(),
+            "Should return Keccak256 root for election macro block"
+        );
+
+        // Verify the root is deterministic (calling again returns same result)
+        let keccak_root2 = history_store.get_keccak256_history_root(election_block, Some(&txn));
+        assert_eq!(
+            keccak_root, keccak_root2,
+            "Keccak256 root should be deterministic"
+        );
+    }
+
+    #[test]
+    fn keccak256_history_root_for_checkpoint_macro_blocks() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions.
+        let hist_txs = gen_hist_txs();
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs[..3]);
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number() + 2, &hist_txs[3..]);
+
+        // Get a checkpoint block number (first batch of epoch 0)
+        let checkpoint_block = Policy::macro_block_of(1).unwrap();
+
+        // Verify we can get Keccak256 root for checkpoint macro block
+        let keccak_root = history_store.get_keccak256_history_root(checkpoint_block, Some(&txn));
+        assert!(
+            keccak_root.is_some(),
+            "Should return Keccak256 root for checkpoint macro block"
+        );
+    }
+
+    #[test]
+    fn keccak256_history_root_returns_none_for_micro_blocks() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions.
+        let hist_txs = gen_hist_txs();
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs[..3]);
+
+        // Try to get Keccak256 root for a micro block
+        let micro_block = Policy::genesis_block_number() + 1;
+        assert!(
+            Policy::is_micro_block_at(micro_block),
+            "Block should be a micro block"
+        );
+
+        let keccak_root = history_store.get_keccak256_history_root(micro_block, Some(&txn));
+        assert!(keccak_root.is_none(), "Should return None for micro blocks");
+    }
+
+    #[test]
+    fn keccak256_history_root_with_empty_history() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        let txn = env.write_transaction();
+
+        // Get the election block number for epoch 0
+        let election_block = Policy::election_block_of(0).unwrap();
+
+        // Verify we get None for empty history
+        let keccak_root = history_store.get_keccak256_history_root(election_block, Some(&txn));
+        assert!(
+            keccak_root.is_none(),
+            "Should return None for empty history"
+        );
+    }
+
+    #[test]
+    fn keccak256_history_root_with_various_epoch_sizes() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        let mut txn = env.write_transaction();
+
+        // Test with 1 transaction
+        let hist_tx_1 = vec![create_transaction(Policy::genesis_block_number(), 0)];
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_tx_1);
+
+        let election_block = Policy::election_block_of(0).unwrap();
+        let root_1 = history_store.get_keccak256_history_root(election_block, Some(&txn));
+        assert!(root_1.is_some(), "Should compute root for 1 transaction");
+
+        // Test with 3 transactions (different epoch)
+        let hist_tx_3 = vec![
+            create_transaction(Policy::genesis_block_number() + 1, 1),
+            create_transaction(Policy::genesis_block_number() + 1, 2),
+            create_transaction(Policy::genesis_block_number() + 1, 3),
+        ];
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number() + 1, &hist_tx_3);
+
+        let election_block_1 = Policy::election_block_of(1).unwrap();
+        let root_3 = history_store.get_keccak256_history_root(election_block_1, Some(&txn));
+        assert!(root_3.is_some(), "Should compute root for 3 transactions");
+
+        // Verify roots are different for different epochs
+        assert_ne!(
+            root_1, root_3,
+            "Roots should differ for different transaction sets"
+        );
+    }
+
+    #[test]
+    fn keccak256_history_root_matches_manually_computed_values() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create a simple set of transactions
+        let hist_txs = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs);
+
+        // Manually compute the expected root with sorting
+        let mut hashes: Vec<Keccak256Hash> = Vec::new();
+        for hist_tx in &hist_txs {
+            // Extract the Transaction from HistoricTransaction, matching what history store does
+            // create_transaction always creates basic Ok transactions, so we can unwrap directly
+            let tx = hist_tx.unwrap_basic().get_raw_transaction();
+            let hash = tx.hash();
+            log::info!(?hash);
+            hashes.push(hash);
+        }
+        // Sort hashes to match the implementation
+        hashes.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        let expected_root =
+            nimiq_utils::merkle::compute_root_from_hashes_sorted::<Keccak256Hash>(&hashes);
+
+        // Get the root from history store
+        let genesis_epoch = Policy::epoch_at(Policy::genesis_block_number());
+        let election_block = Policy::election_block_of(genesis_epoch).unwrap();
+        let actual_root = history_store.get_keccak256_history_root(election_block, Some(&txn));
+
+        let proof = history_store
+            .get_keccak256_proof(election_block, 0, Some(&txn))
+            .unwrap();
+
+        log::info!(?proof, ?expected_root);
+
+        assert_eq!(
+            actual_root,
+            Some(expected_root.into_owned()),
+            "History store root should match manually computed root"
+        );
+    }
+
+    #[test]
+    fn keccak256_history_root_uses_sorted_hashes() {
+        use nimiq_utils::merkle::compute_root_from_hashes;
+
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create transactions
+        let hist_txs = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+            create_transaction(Policy::genesis_block_number(), 2),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs);
+
+        // Compute root with unsorted hashes - extract Transaction objects like history store does
+        let mut unsorted_hashes: Vec<Keccak256Hash> = Vec::new();
+        for hist_tx in &hist_txs {
+            // create_transaction always creates basic Ok transactions, so we can unwrap directly
+            let tx = hist_tx.unwrap_basic().get_raw_transaction();
+            unsorted_hashes.push(tx.hash());
+        }
+        let unsorted_root = compute_root_from_hashes::<Keccak256Hash>(&unsorted_hashes);
+
+        // Compute root with sorted hashes using sorted algorithm
+        let mut sorted_hashes = unsorted_hashes.clone();
+        sorted_hashes.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        let sorted_root =
+            nimiq_utils::merkle::compute_root_from_hashes_sorted::<Keccak256Hash>(&sorted_hashes);
+
+        // Get the root from history store
+        let genesis_epoch = Policy::epoch_at(Policy::genesis_block_number());
+        let election_block = Policy::election_block_of(genesis_epoch).unwrap();
+        let actual_root = history_store
+            .get_keccak256_history_root(election_block, Some(&txn))
+            .expect("Should have root");
+
+        // Verify that sorted and unsorted roots are different (unless hashes happened to be sorted)
+        if unsorted_hashes != sorted_hashes {
+            assert_ne!(
+                unsorted_root.as_ref(),
+                sorted_root.as_ref(),
+                "Sorted and unsorted roots should differ when hash order changes"
+            );
+        }
+
+        // Verify that the history store uses sorted hashes
+        assert_eq!(
+            actual_root,
+            sorted_root.into_owned(),
+            "History store should use sorted hashes"
+        );
+    }
+
+    #[test]
+    fn keccak256_proof_generation_for_various_transaction_indices() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions.
+        let hist_txs = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+            create_transaction(Policy::genesis_block_number(), 2),
+            create_transaction(Policy::genesis_block_number(), 3),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs);
+
+        let election_block = Policy::election_block_of(0).unwrap();
+
+        // Test proof generation for each transaction index
+        for i in 0..hist_txs.len() {
+            let proof = history_store.get_keccak256_proof(election_block, i, Some(&txn));
+            assert!(
+                proof.is_some(),
+                "Should generate proof for transaction index {}",
+                i
+            );
+        }
+    }
+
+    #[test]
+    fn keccak256_proof_verification_using_generated_proofs() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions.
+        let hist_txs = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+            create_transaction(Policy::genesis_block_number(), 2),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs);
+
+        let genesis_epoch = Policy::epoch_at(Policy::genesis_block_number());
+        let election_block = Policy::election_block_of(genesis_epoch).unwrap();
+
+        // Get the root
+        let root = history_store
+            .get_keccak256_history_root(election_block, Some(&txn))
+            .expect("Should have root");
+
+        // Test proof verification for each transaction
+        for i in 0..hist_txs.len() {
+            let proof = history_store
+                .get_keccak256_proof(election_block, i, Some(&txn))
+                .expect("Should generate proof");
+
+            // Compute root from proof using the transaction with sorted verification
+            // Extract the Transaction from HistoricTransaction like the history store does
+            // create_transaction always creates basic Ok transactions, so we can unwrap directly
+            let tx = hist_txs[i].unwrap_basic().get_raw_transaction();
+            let computed_root = proof.compute_root_sorted(tx);
+
+            assert_eq!(
+                computed_root, root,
+                "Proof verification should succeed for transaction index {}",
+                i
+            );
+        }
+    }
+
+    #[test]
+    fn keccak256_proof_with_different_epoch_sizes() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        let mut txn = env.write_transaction();
+
+        // Test with 1 transaction
+        let hist_tx_1 = vec![create_transaction(Policy::genesis_block_number(), 0)];
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_tx_1);
+
+        let election_block = Policy::election_block_of(0).unwrap();
+        let proof_1 = history_store.get_keccak256_proof(election_block, 0, Some(&txn));
+        assert!(proof_1.is_some(), "Should generate proof for 1 transaction");
+
+        // Test with 5 transactions (different epoch)
+        let hist_tx_5 = vec![
+            create_transaction(Policy::genesis_block_number() + 1, 1),
+            create_transaction(Policy::genesis_block_number() + 1, 2),
+            create_transaction(Policy::genesis_block_number() + 1, 3),
+            create_transaction(Policy::genesis_block_number() + 1, 4),
+            create_transaction(Policy::genesis_block_number() + 1, 5),
+        ];
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number() + 1, &hist_tx_5);
+
+        let election_block_1 = Policy::election_block_of(1).unwrap();
+        for i in 0..5 {
+            let proof = history_store.get_keccak256_proof(election_block_1, i, Some(&txn));
+            assert!(
+                proof.is_some(),
+                "Should generate proof for transaction {} in epoch with 5 transactions",
+                i
+            );
+        }
+    }
+
+    #[test]
+    fn keccak256_proof_with_election_and_checkpoint_blocks() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions for epoch 0.
+        let hist_txs_epoch0 = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+        ];
+
+        // Create historic transactions for epoch 1.
+        let hist_txs_epoch1 = vec![
+            create_transaction(Policy::genesis_block_number() + 1, 2),
+            create_transaction(Policy::genesis_block_number() + 1, 3),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs_epoch0);
+        history_store.add_to_history(
+            &mut txn,
+            Policy::genesis_block_number() + 1,
+            &hist_txs_epoch1,
+        );
+
+        // Test with election block for epoch 0
+        let election_block = Policy::election_block_of(0).unwrap();
+        let proof_election = history_store.get_keccak256_proof(election_block, 0, Some(&txn));
+        assert!(
+            proof_election.is_some(),
+            "Should generate proof for election block"
+        );
+
+        // Test with checkpoint block (first batch of epoch 1)
+        let checkpoint_block = Policy::macro_block_of(1).unwrap();
+        assert!(
+            Policy::is_macro_block_at(checkpoint_block),
+            "Block should be a macro block"
+        );
+        assert!(
+            !Policy::is_election_block_at(checkpoint_block),
+            "Block should not be an election block"
+        );
+        let proof_checkpoint = history_store.get_keccak256_proof(checkpoint_block, 0, Some(&txn));
+        assert!(
+            proof_checkpoint.is_some(),
+            "Should generate proof for checkpoint block"
+        );
+    }
+
+    #[test]
+    fn keccak256_proof_error_cases() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create historic transactions.
+        let hist_txs = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs);
+
+        let election_block = Policy::election_block_of(0).unwrap();
+
+        // Test invalid index (too large)
+        let proof_invalid = history_store.get_keccak256_proof(election_block, 10, Some(&txn));
+        assert!(
+            proof_invalid.is_none(),
+            "Should return None for invalid transaction index"
+        );
+
+        // Test micro block
+        let micro_block = Policy::genesis_block_number() + 1;
+        assert!(
+            Policy::is_micro_block_at(micro_block),
+            "Block should be a micro block"
+        );
+        let proof_micro = history_store.get_keccak256_proof(micro_block, 0, Some(&txn));
+        assert!(proof_micro.is_none(), "Should return None for micro blocks");
+
+        // Test empty epoch
+        let election_block_empty = Policy::election_block_of(1).unwrap();
+        let proof_empty = history_store.get_keccak256_proof(election_block_empty, 0, Some(&txn));
+        assert!(proof_empty.is_none(), "Should return None for empty epoch");
+    }
+
+    #[test]
+    fn keccak256_proof_and_root_logging() {
+        // Initialize History Store.
+        let env = MdbxDatabase::new_volatile(Default::default()).unwrap();
+        let history_store = HistoryStore::new(env.clone(), NetworkId::UnitAlbatross, true);
+
+        // Create 2 historic transactions.
+        let hist_txs = vec![
+            create_transaction(Policy::genesis_block_number(), 0),
+            create_transaction(Policy::genesis_block_number(), 1),
+        ];
+
+        // Add historic transactions to History Store.
+        let mut txn = env.write_transaction();
+        history_store.add_to_history(&mut txn, Policy::genesis_block_number(), &hist_txs);
+
+        let genesis_epoch = Policy::epoch_at(Policy::genesis_block_number());
+        let election_block = Policy::election_block_of(genesis_epoch).unwrap();
+
+        // Get the history root
+        let root = history_store
+            .get_keccak256_history_root(election_block, Some(&txn))
+            .expect("Should have root");
+
+        log::debug!("=== Keccak256 Proof and Root Test ===");
+        log::debug!("History root: {:?}", root);
+
+        // Get proof and log details for each transaction
+        for i in 0..hist_txs.len() {
+            let proof = history_store
+                .get_keccak256_proof(election_block, i, Some(&txn))
+                .expect("Should generate proof");
+
+            // Extract the Transaction from HistoricTransaction like the history store does
+            // create_transaction always creates basic Ok transactions, so we can unwrap directly
+            let tx = hist_txs[i].unwrap_basic().get_raw_transaction();
+
+            // Get the keccak256 hash of the transaction
+            let keccak_hash: Keccak256Hash = tx.hash();
+
+            log::debug!("--- Transaction {} ---", i);
+            log::debug!("  Keccak256 hash: {:?}", keccak_hash);
+            log::debug!("  Proof: {:?}", proof);
+
+            // Verify the proof works (using the transaction directly)
+            let computed_root = proof.compute_root_sorted(tx);
+            log::debug!("  Computed root: {:?}", computed_root);
+
+            assert_eq!(
+                computed_root, root,
+                "Proof verification should succeed for transaction {}",
+                i
+            );
+        }
+
+        log::debug!("=== Test Complete ===");
     }
 }
