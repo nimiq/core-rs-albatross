@@ -282,6 +282,16 @@ pub trait Serialize: serde::Serialize {
     fn serialize_to_vec(&self) -> Vec<u8> {
         postcard::to_allocvec(self).unwrap()
     }
+    /// Serializes into a `Vec` that is allocated once, with exactly the serialized size.
+    ///
+    /// `serialize_to_vec` grows its buffer while serializing, which reallocates several times
+    /// and leaves spare capacity behind. This instead computes the size first, so it serializes
+    /// `self` twice. Prefer it for small values that are cheap to serialize and whose buffer
+    /// is kept around.
+    fn serialize_to_exact_vec(&self) -> Vec<u8> {
+        let buffer = Vec::with_capacity(self.serialized_size());
+        postcard::to_extend(self, buffer).unwrap()
+    }
     fn serialized_size(&self) -> usize {
         let size = postcard::ser_flavors::Size::default();
         postcard::serialize_with_flavor(self, size).unwrap()
