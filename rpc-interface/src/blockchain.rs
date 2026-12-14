@@ -182,7 +182,8 @@ pub trait BlockchainInterface {
         address: Address,
     ) -> RPCResult<Staker, BlockchainState, Self::Error>;
 
-    /// Subscribes to new block events (retrieves the full block).
+    /// Subscribes to new block events. It has an option to include the transactions in the block,
+    /// which defaults to true on full and history nodes and to false on light nodes.
     #[stream]
     async fn subscribe_for_head_block(
         &self,

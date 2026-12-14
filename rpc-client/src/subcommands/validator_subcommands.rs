@@ -42,7 +42,8 @@ pub enum ValidatorCommand {
     /// Instead we use the following work-around. We define the empty String to be None. So, in
     /// this situation we have:
     /// "" = None
-    /// "0x29a4b..." = Some(hash)
+    /// "29a4b..." = Some(hash)
+    /// The value must be 64 hex characters without a 0x prefix.
     CreateNewValidator {
         /// The fee will be paid from this address. This address must be already unlocked.
         sender_wallet: Address,
@@ -69,7 +70,8 @@ pub enum ValidatorCommand {
     /// have a double Option. So we use the following work-around for the signal data:
     /// null = No change in the signal data field.
     /// "" = Change the signal data field to None.
-    /// "0x29a4b..." = Change the signal data field to Some(0x29a4b...).
+    /// "29a4b..." = Change the signal data field to Some(29a4b...).
+    /// The value must be 64 hex characters without a 0x prefix.
     UpdateValidator {
         /// The fee will be paid from this address. This wallet must be already unlocked.
         sender_wallet: Address,

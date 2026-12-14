@@ -813,7 +813,7 @@ impl ConsensusInterface for ConsensusDispatcher {
         // Instead we use the following work-around. We define the empty String to be None. So, in
         // this situation we have:
         // "" = None
-        // "0x29a4b..." = Some(hash)
+        // "29a4b..." = Some(hash)
         let signal_data: Option<Blake2bHash> = if signal_data.is_empty() {
             None
         } else {
@@ -899,7 +899,7 @@ impl ConsensusInterface for ConsensusDispatcher {
         // to be None. So, in this situation we have:
         // null = None
         // "" = Some(None)
-        // "0x29a4b..." = Some(Some(hash))
+        // "29a4b..." = Some(Some(hash))
         let new_signal_data: Option<Option<Blake2bHash>> = match new_signal_data {
             None => None,
             Some(string) => {
@@ -1084,7 +1084,7 @@ impl ConsensusInterface for ConsensusDispatcher {
             .map_err(|_| Error::InvalidArgument("Signing Key".to_string()))?;
         let signing_key_pair = KeyPair::from(secret_key);
 
-        // `None` = clear the signal data, "0x29a4b..." = set the signal data.
+        // `None` = clear the signal data, "29a4b..." = set the signal data.
         let new_signal_data: Option<Blake2bHash> = new_signal_data
             .map(|string| {
                 Blake2bHash::deserialize_from_vec(&hex::decode(string)?)
