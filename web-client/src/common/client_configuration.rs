@@ -110,15 +110,18 @@ impl Default for ClientConfiguration {
 impl ClientConfiguration {
     /// Creates a default client configuration that can be used to change the client's configuration.
     ///
-    /// Use its `instantiateClient()` method to launch the client and connect to the network.
+    /// Pass the result of its `build()` method to `Client.create` to launch the client and connect
+    /// to the network.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         ClientConfiguration::default()
     }
 
-    /// Sets the network ID the client should use. Input is case-insensitive.
+    /// Sets the network ID the client should use.
     ///
     /// Possible values are `'MainAlbatross' | 'TestAlbatross' | 'DevAlbatross'`.
+    /// The lowercase and kebab-case spellings, such as `'testalbatross'` and `'test-albatross'`,
+    /// are also accepted.
     /// Default is `'MainAlbatross'`.
     pub fn network(&mut self, network: String) -> Result<(), JsError> {
         self.network_id = NetworkId::from_str(&network)?;

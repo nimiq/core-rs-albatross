@@ -27,7 +27,7 @@ pub trait BlockchainInterface {
     async fn get_epoch_number(&self) -> RPCResult<u32, (), Self::Error>;
 
     /// Tries to fetch a block given its hash. It has an option to include the transactions in the
-    /// block, which defaults to false.
+    /// block, which defaults to true on full and history nodes and to false on light nodes.
     async fn get_block_by_hash(
         &self,
         hash: Blake2bHash,
@@ -35,8 +35,8 @@ pub trait BlockchainInterface {
     ) -> RPCResult<Block, (), Self::Error>;
 
     /// Tries to fetch a block given its number. It has an option to include the transactions in the
-    /// block, which defaults to false. Note that this function will only fetch blocks that are part
-    /// of the main chain.
+    /// block, which defaults to true on full and history nodes and to false on light nodes. Note
+    /// that this function will only fetch blocks that are part of the main chain.
     async fn get_block_by_number(
         &self,
         block_number: u32,
@@ -53,7 +53,8 @@ pub trait BlockchainInterface {
     /// Returns information about the proposer slot at the given block height and offset. The
     /// offset is optional, it will default to getting the offset for the existing block
     /// at the given height.
-    /// We only have this information available for the last 2 batches at most.
+    /// We only have this information available for the epochs that the node still stores, which
+    /// depends on its sync mode and the `max_epochs_stored` setting.
     async fn get_slot_at(
         &self,
         block_number: u32,
@@ -194,7 +195,9 @@ pub trait BlockchainInterface {
         &self,
     ) -> Result<BoxStream<'static, RPCData<Blake2bHash, ()>>, Self::Error>;
 
-    /// Subscribes to pre epoch validators events.
+    /// Subscribes to the information of the validator with the given address, sent each time an
+    /// epoch is finalized, whether or not the validator was elected. Light nodes do not send any
+    /// events.
     #[stream]
     async fn subscribe_for_validator_election_by_address(
         &self,
