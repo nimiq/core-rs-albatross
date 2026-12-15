@@ -1,5 +1,9 @@
+// Only the config is used here.
+#[allow(dead_code)]
+mod amoy;
 mod common;
 
+use amoy::amoy_chain_config;
 use common::for_each_protocol_version;
 use nimiq_hash::{Blake2bHash, Hash};
 use nimiq_keys::{Address, KeyPair, PrivateKey};
@@ -182,7 +186,7 @@ fn bridge_creation_is_version_gated() {
             address_format: AddressFormat::Ethereum,
             endianness: Endianness::LittleEndian,
             block_time: std::time::Duration::from_secs(60),
-            validation_program: ValidationProgram::empty(),
+            validation_program: amoy_chain_config().validation_program,
             max_proof_depth: 64,
             source_contract: vec![0x5C; 20],
         },
@@ -227,7 +231,7 @@ fn bridge_creation_rejects_unsupported_hash_function() {
                 address_format: AddressFormat::Ethereum,
                 endianness: Endianness::LittleEndian,
                 block_time: std::time::Duration::from_secs(60),
-                validation_program: ValidationProgram::empty(),
+                validation_program: amoy_chain_config().validation_program,
                 max_proof_depth: 64,
                 source_contract: vec![0x5C; 20],
             },
@@ -266,6 +270,36 @@ fn bridge_creation_rejects_unsupported_hash_function() {
     }
 }
 
+/// The creation of a bridge to chain 1 with `program`.
+fn bridge_creation_with(program: ValidationProgram) -> Transaction {
+    let data = BridgeCreationData {
+        owner: Address::from(&key_pair().public),
+        oracle_address: Address::from([4u8; 20]),
+        source_chain_id: 1,
+        chain_config: ChainConfig {
+            chain_id: 1,
+            hash_function: AnyHash::Blake2b(AnyHash32::from([0u8; 32])),
+            address_format: AddressFormat::Ethereum,
+            endianness: Endianness::LittleEndian,
+            block_time: std::time::Duration::from_secs(60),
+            validation_program: program,
+            max_proof_depth: 64,
+            source_contract: vec![0x5C; 20],
+        },
+    };
+    Transaction::new_contract_creation(
+        Address::from([1u8; 20]),
+        AccountType::Basic,
+        vec![],
+        AccountType::Bridge,
+        data.serialize_to_vec(),
+        1000.try_into().unwrap(),
+        0.try_into().unwrap(),
+        1,
+        NetworkId::UnitAlbatross,
+    )
+}
+
 /// A zero divisor makes `LoadEvmU64Scaled` fail on every burn payload, so the bridge would accept
 /// deposits and never complete a release — the same permanent fund lock the `Assert` and
 /// `PushExpected*` screen exists to prevent. The divisor is an immediate operand, so it is known
@@ -273,40 +307,19 @@ fn bridge_creation_rejects_unsupported_hash_function() {
 /// taken from the stack could not be screened this way.
 #[test]
 fn bridge_creation_rejects_a_program_that_divides_by_zero() {
-    let make_tx = |program: ValidationProgram| {
-        let data = BridgeCreationData {
-            owner: Address::from(&key_pair().public),
-            oracle_address: Address::from([4u8; 20]),
-            source_chain_id: 1,
-            chain_config: ChainConfig {
-                chain_id: 1,
-                hash_function: AnyHash::Blake2b(AnyHash32::from([0u8; 32])),
-                address_format: AddressFormat::Ethereum,
-                endianness: Endianness::LittleEndian,
-                block_time: std::time::Duration::from_secs(60),
-                validation_program: program,
-                max_proof_depth: 64,
-                source_contract: vec![0x5C; 20],
-            },
-        };
-        Transaction::new_contract_creation(
-            Address::from([1u8; 20]),
-            AccountType::Basic,
-            vec![],
-            AccountType::Bridge,
-            data.serialize_to_vec(),
-            1000.try_into().unwrap(),
-            0.try_into().unwrap(),
-            1,
-            NetworkId::UnitAlbatross,
-        )
+    // The Amoy program, reading the amount with `divisor`.
+    let reading_amount_with = |divisor| {
+        let mut operations = amoy_chain_config().validation_program.operations;
+        let store = operations
+            .iter()
+            .position(|op| *op == ValidationOp::Store("amount".to_string()))
+            .unwrap();
+        assert_eq!(operations[store - 1], ValidationOp::LoadEvmU64);
+        operations[store - 1] = ValidationOp::LoadEvmU64Scaled(divisor);
+        ValidationProgram::new(operations)
     };
 
-    let zero_divisor = make_tx(ValidationProgram::new(vec![
-        ValidationOp::PushConst(52),
-        ValidationOp::LoadEvmU64Scaled(0),
-        ValidationOp::Store("amount".to_string()),
-    ]));
+    let zero_divisor = bridge_creation_with(reading_amount_with(0));
     assert_eq!(
         AccountType::verify_incoming_transaction(&zero_divisor, ACTIVATION),
         Err(TransactionError::InvalidData),
@@ -314,13 +327,47 @@ fn bridge_creation_rejects_a_program_that_divides_by_zero() {
 
     // Any other divisor is a usable program, so the rejection is about the zero and not about the
     // operation itself.
-    let usable = make_tx(ValidationProgram::new(vec![
-        ValidationOp::PushConst(52),
-        ValidationOp::LoadEvmU64Scaled(10_000_000_000_000),
-        ValidationOp::Store("amount".to_string()),
-    ]));
+    let usable = bridge_creation_with(reading_amount_with(10_000_000_000_000));
     assert_eq!(
         AccountType::verify_incoming_transaction(&usable, ACTIVATION),
+        Ok(())
+    );
+}
+
+/// A program that no record can pass, or that stores no usable value under a name the release
+/// reads, would let the bridge take deposits it can never release.
+#[test]
+fn bridge_creation_rejects_a_program_that_can_never_release() {
+    let make_tx = |operations| bridge_creation_with(ValidationProgram::new(operations));
+    let amoy = amoy_chain_config().validation_program.operations;
+    let replacing = |old: ValidationOp, new: ValidationOp| {
+        let mut operations = amoy.clone();
+        let index = operations.iter().position(|op| *op == old).unwrap();
+        operations[index] = new;
+        operations
+    };
+
+    let unreleasable = [
+        vec![],
+        // The amount stored under another name.
+        replacing(
+            ValidationOp::Store("amount".to_string()),
+            ValidationOp::Store("ammount".to_string()),
+        ),
+        // The source contract read as a number.
+        replacing(ValidationOp::LoadAddress, ValidationOp::LoadEvmU64),
+        // A value popped before anything is pushed.
+        [vec![ValidationOp::Pop], amoy.clone()].concat(),
+    ];
+    for operations in unreleasable {
+        assert_eq!(
+            AccountType::verify_incoming_transaction(&make_tx(operations.clone()), ACTIVATION),
+            Err(TransactionError::InvalidData),
+            "{operations:?}"
+        );
+    }
+    assert_eq!(
+        AccountType::verify_incoming_transaction(&make_tx(amoy), ACTIVATION),
         Ok(())
     );
 }
@@ -813,7 +860,7 @@ fn bridge_creation_rejects_a_zero_or_inconsistent_source_chain_id() {
                 address_format: AddressFormat::Ethereum,
                 endianness: Endianness::LittleEndian,
                 block_time: std::time::Duration::from_secs(60),
-                validation_program: ValidationProgram::empty(),
+                validation_program: amoy_chain_config().validation_program,
                 max_proof_depth: 64,
                 source_contract: vec![0x5C; 20],
             },
@@ -871,7 +918,7 @@ fn bridge_creation_requires_a_source_contract() {
                 address_format,
                 endianness: Endianness::LittleEndian,
                 block_time: std::time::Duration::from_secs(60),
-                validation_program: ValidationProgram::empty(),
+                validation_program: amoy_chain_config().validation_program,
                 max_proof_depth: 64,
                 source_contract,
             },
@@ -977,7 +1024,7 @@ fn creation_refuses_the_signaling_flag() {
             address_format: AddressFormat::Ethereum,
             endianness: Endianness::LittleEndian,
             block_time: std::time::Duration::from_secs(60),
-            validation_program: ValidationProgram::empty(),
+            validation_program: amoy_chain_config().validation_program,
             max_proof_depth: 64,
             source_contract: vec![0x5C; 20],
         },
