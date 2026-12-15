@@ -541,12 +541,6 @@ impl OutgoingTransaction {
             .ok_or(BridgeError::InvalidRecipientData)?;
         let target_nonce = nonce_value.as_u64()?;
 
-        let height_value = result
-            .extracted_values
-            .get("burn_block_height")
-            .ok_or(BridgeError::InvalidRecipientData)?;
-        let burn_block_height = height_value.as_u32()?;
-
         let chain_id_value = result
             .extracted_values
             .get("target_chain_id")
@@ -580,7 +574,6 @@ impl OutgoingTransaction {
             amount,
             target_address,
             target_nonce,
-            burn_block_height,
             target_chain_id,
             source_contract,
             bridge_address,
@@ -659,23 +652,6 @@ impl OutgoingTransaction {
     /// Computes the root hash from the proof and leaf hash.
     pub fn compute_merkle_root(&self, leaf_hash: AnyHash) -> Result<AnyHash, BridgeError> {
         self.merkle_proof.compute_root(leaf_hash)
-    }
-
-    /// Returns the transaction details as a tuple (for backward compatibility).
-    ///
-    /// Note: This method requires a ChainConfig to parse the burn data.
-    /// Consider using parse_burn_data() instead for more explicit error handling.
-    pub fn transaction_details(
-        &self,
-        chain_config: &ChainConfig,
-    ) -> Result<(Coin, Vec<u8>, u64, u32), BridgeError> {
-        let parsed = self.parse_burn_data(chain_config)?;
-        Ok((
-            parsed.amount,
-            parsed.target_address.as_bytes().to_vec(),
-            parsed.target_nonce,
-            parsed.burn_block_height,
-        ))
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, BridgeError> {
@@ -1426,7 +1402,7 @@ impl StackValue {
 
 /// Parsed burn transaction data extracted by the validation program.
 ///
-/// Contains all the fields that were previously stored directly in OutgoingTransaction.
+/// Contains the fields a release reads from its burn record.
 /// These values are extracted from the raw burn transaction data using the validation program.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ParsedBurnData {
@@ -1438,8 +1414,6 @@ pub struct ParsedBurnData {
     pub target_address: Address,
     /// Nonce for transaction ordering
     pub target_nonce: u64,
-    /// Block height where the burn occurred
-    pub burn_block_height: u32,
     /// Chain ID of the source (burn) blockchain; must match BridgeContract.source_chain_id
     pub target_chain_id: u32,
     /// The contract on the source chain the record comes from; must match
@@ -1451,13 +1425,11 @@ pub struct ParsedBurnData {
 
 impl ParsedBurnData {
     /// Creates new parsed burn data with validation
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         transaction_id: AnyHash,
         amount: Coin,
         target_address: Address,
         target_nonce: u64,
-        burn_block_height: u32,
         target_chain_id: u32,
         source_contract: Vec<u8>,
         bridge_address: Address,
@@ -1469,9 +1441,6 @@ impl ParsedBurnData {
         if target_nonce == 0 {
             return Err(BridgeError::InvalidRecipientData);
         }
-        if burn_block_height == 0 {
-            return Err(BridgeError::InvalidValidityHeight);
-        }
         if target_chain_id == 0 {
             return Err(BridgeError::InvalidChainId);
         }
@@ -1481,21 +1450,10 @@ impl ParsedBurnData {
             amount,
             target_address,
             target_nonce,
-            burn_block_height,
             target_chain_id,
             source_contract,
             bridge_address,
         })
-    }
-
-    /// Returns the transaction details as a tuple
-    pub fn transaction_details(&self) -> (Coin, &Address, u64, u32) {
-        (
-            self.amount,
-            &self.target_address,
-            self.target_nonce,
-            self.burn_block_height,
-        )
     }
 }
 
