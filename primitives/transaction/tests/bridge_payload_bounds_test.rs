@@ -2,10 +2,10 @@
 //!
 //! The release path has no payload cap of its own: it deserializes `sender_data` with
 //! `OutgoingBridgeTransactionData::parse` and verifies the signature. What bounds the payload is
-//! `Policy::MAX_TX_SENDER_DATA_SIZE`, enforced while deserializing an extended transaction, so it
-//! applies to every transaction that arrives over the wire or is read out of a block. These tests
-//! pin that ceiling, and the program cap that bounds the work on it, so that changing the policy
-//! limit, the envelope or the cap is a visible decision.
+//! `Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE`, enforced while deserializing an extended transaction
+//! sent by a bridge, so it applies to every release that arrives over the wire or is read out of a
+//! block. These tests pin that ceiling, and the program cap that bounds the work on it, so that
+//! changing the policy limit, the envelope or the cap is a visible decision.
 
 mod amoy;
 
@@ -124,22 +124,52 @@ fn envelope_overhead(proof: AnyMerkleProof) -> usize {
 // The bound that is actually enforced
 // ---------------------------------------------------------------------------------------------
 
-/// `sender_data` above `Policy::MAX_TX_SENDER_DATA_SIZE` cannot be deserialized, so an oversized
-/// burn payload never reaches `commit_outgoing_transaction` in the first place. It is a transport
-/// check rather than a bridge check.
+/// `sender_data` above `Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE` cannot be deserialized, so an
+/// oversized burn payload never reaches `commit_outgoing_transaction` in the first place. It is a
+/// transport check rather than a bridge check.
 #[test]
 fn bridge_sender_data_over_the_policy_cap_is_rejected_off_the_wire() {
-    let at_cap = release_tx(vec![0u8; Policy::MAX_TX_SENDER_DATA_SIZE]);
+    let at_cap = release_tx(vec![0u8; Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE]);
     assert!(
         survives_the_wire(&at_cap),
-        "sender_data of exactly MAX_TX_SENDER_DATA_SIZE must be accepted"
+        "sender_data of exactly MAX_BRIDGE_TX_SENDER_DATA_SIZE must be accepted"
     );
 
-    let over_cap = release_tx(vec![0u8; Policy::MAX_TX_SENDER_DATA_SIZE + 1]);
+    let over_cap = release_tx(vec![0u8; Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE + 1]);
     assert!(
         !survives_the_wire(&over_cap),
-        "one byte over MAX_TX_SENDER_DATA_SIZE must be rejected"
+        "one byte over MAX_BRIDGE_TX_SENDER_DATA_SIZE must be rejected"
     );
+}
+
+/// Only a bridge's transactions get the larger cap. Every other sender keeps
+/// `Policy::MAX_TX_SENDER_DATA_SIZE`, the one byte a staking transaction's sender data takes, so a
+/// node refuses more sender data off the wire, whatever its protocol version.
+#[test]
+fn only_a_bridge_sender_gets_the_larger_sender_data_cap() {
+    assert_eq!(Policy::MAX_TX_SENDER_DATA_SIZE, 1);
+
+    let from = |sender_type, len| {
+        let mut tx = release_tx(vec![0u8; len]);
+        tx.sender_type = sender_type;
+        tx
+    };
+    let others = (0..=u8::MAX)
+        .filter_map(|ty| AccountType::try_from(ty).ok())
+        .filter(|&ty| ty != AccountType::Bridge)
+        .collect::<Vec<_>>();
+    assert_eq!(others.len(), 5);
+
+    for sender_type in others {
+        assert!(
+            survives_the_wire(&from(sender_type, Policy::MAX_TX_SENDER_DATA_SIZE)),
+            "{sender_type:?} must be allowed MAX_TX_SENDER_DATA_SIZE bytes"
+        );
+        assert!(
+            !survives_the_wire(&from(sender_type, Policy::MAX_TX_SENDER_DATA_SIZE + 1)),
+            "{sender_type:?} must be refused one byte over MAX_TX_SENDER_DATA_SIZE"
+        );
+    }
 }
 
 /// The payload ceiling a release can actually carry: the policy cap minus the envelope around it.
@@ -153,11 +183,14 @@ fn largest_burn_payload_that_can_reach_consensus_is_pinned() {
         "envelope size changed; the payload ceiling moved with it"
     );
 
-    let max_payload = Policy::MAX_TX_SENDER_DATA_SIZE - overhead;
+    let max_payload = Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE - overhead;
     assert_eq!(max_payload, 4_897, "payload ceiling drifted");
 
     let largest = release_tx(sender_data(max_payload, empty_path()));
-    assert_eq!(largest.sender_data.len(), Policy::MAX_TX_SENDER_DATA_SIZE);
+    assert_eq!(
+        largest.sender_data.len(),
+        Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE
+    );
     assert!(
         survives_the_wire(&largest),
         "the largest payload must still be accepted"
@@ -175,7 +208,7 @@ fn largest_burn_payload_that_can_reach_consensus_is_pinned() {
 /// the ceiling above is a best case, not a guarantee.
 #[test]
 fn merkle_proof_nodes_shrink_the_burn_payload_budget() {
-    let max_payload = Policy::MAX_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
+    let max_payload = Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
 
     assert!(survives_the_wire(&release_tx(sender_data(
         max_payload,
@@ -192,7 +225,7 @@ fn merkle_proof_nodes_shrink_the_burn_payload_budget() {
         "proof nodes must cost sender_data bytes"
     );
     assert!(survives_the_wire(&release_tx(sender_data(
-        Policy::MAX_TX_SENDER_DATA_SIZE - with_proof_overhead,
+        Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE - with_proof_overhead,
         path_with_nodes(10)
     ))));
 }
@@ -203,11 +236,11 @@ fn merkle_proof_nodes_shrink_the_burn_payload_budget() {
 
 /// A payload at the ceiling is parsed with bounded work and typed errors — never a panic. The
 /// program reads fixed offsets, so payload size buys an attacker nothing beyond one hash of at
-/// most `MAX_TX_SENDER_DATA_SIZE` bytes.
+/// most `MAX_BRIDGE_TX_SENDER_DATA_SIZE` bytes.
 #[test]
 fn max_size_burn_payload_parses_without_panicking() {
     let config = amoy_chain_config();
-    let max_payload = Policy::MAX_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
+    let max_payload = Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
 
     // A valid 156-byte record padded out to the ceiling with filler.
     let outgoing = OutgoingTransaction {
@@ -226,7 +259,7 @@ fn max_size_burn_payload_parses_without_panicking() {
 
     // The trailing filler is never read: the program indexes fixed offsets, so the extracted
     // values are identical to those from a minimal 156-byte payload. Payload size buys an attacker
-    // nothing beyond one hash of at most `MAX_TX_SENDER_DATA_SIZE` bytes.
+    // nothing beyond one hash of at most `MAX_BRIDGE_TX_SENDER_DATA_SIZE` bytes.
     let minimal = OutgoingTransaction {
         burn_transaction_data: padded_burn_record(AMOY_RECORD_LEN),
         merkle_proof: empty_path(),
@@ -247,7 +280,7 @@ fn max_size_burn_payload_parses_without_panicking() {
 /// ceiling.
 #[test]
 fn largest_program_copies_the_payload_at_most_once_per_operation() {
-    let max_payload = Policy::MAX_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
+    let max_payload = Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE - envelope_overhead(empty_path());
     assert_eq!(
         Policy::MAX_BRIDGE_PROGRAM_OPERATIONS * max_payload,
         313_408,

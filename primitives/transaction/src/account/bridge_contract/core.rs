@@ -481,7 +481,7 @@ pub struct OutgoingTransaction {
 impl OutgoingTransaction {
     /// Creates the burn proof of a release. A release must carry its burn record, so an empty one
     /// is refused here, as consensus would refuse it. The record's size is bounded by
-    /// `Policy::MAX_TX_SENDER_DATA_SIZE`, which every transaction meets when it is deserialized.
+    /// `Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE`, which every release meets when it is deserialized.
     pub fn new(
         burn_transaction_data: Vec<u8>,
         merkle_proof: AnyMerkleProof,

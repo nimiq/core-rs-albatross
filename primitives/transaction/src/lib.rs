@@ -1018,15 +1018,18 @@ mod serde_derive {
                 .next_element()?
                 .ok_or_else(|| Error::invalid_length(1, &self))?;
 
-            // Enforce maximum sender data length.
+            // Enforce maximum sender data length. Only a bridge's releases carry more than a byte.
+            let max_sender_data_len = if sender_type == AccountType::Bridge {
+                Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE
+            } else {
+                Policy::MAX_TX_SENDER_DATA_SIZE
+            };
             let sender_data: Vec<u8> = seq
                 .next_element()?
                 .ok_or_else(|| Error::invalid_length(2, &self))?;
-            let sender_data_len = sender_data.len();
-            if sender_data_len > Policy::MAX_TX_SENDER_DATA_SIZE {
+            if sender_data.len() > max_sender_data_len {
                 return Err(Error::custom(format!(
-                    "sender data length exceeds the maximum allowed length of {}",
-                    Policy::MAX_TX_SENDER_DATA_SIZE
+                    "sender data length exceeds the maximum allowed length of {max_sender_data_len}"
                 )));
             }
 
