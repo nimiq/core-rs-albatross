@@ -24,8 +24,8 @@ use nimiq_transaction::{
 use nimiq_utils::merkle::MerklePath;
 use rand::RngExt;
 
-/// The largest payload a release can carry: `Policy::MAX_TX_SENDER_DATA_SIZE` minus the envelope
-/// around it, as pinned by the payload-bounds tests.
+/// The largest payload a release can carry: `Policy::MAX_BRIDGE_TX_SENDER_DATA_SIZE` minus the
+/// envelope around it, as pinned by the payload-bounds tests.
 const MAX_PAYLOAD_LEN: usize = 4_897;
 
 /// Bytes the little-endian program below reads: 20 address + 8 amount + 8 nonce + 4 + 4, then
