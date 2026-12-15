@@ -42,12 +42,34 @@ pub struct PlainStakingContract {
 }
 
 #[derive(serde::Serialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct PlainOracleContract {
+    balance: u64,
+    owner: String,
+    hash_count: u16,
+    hash_algorithm: String,
+    latest_index: Option<u64>,
+}
+
+#[derive(serde::Serialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct PlainBridgeContract {
+    balance: u64,
+    owner: String,
+    oracle_address: String,
+    source_chain_id: u32,
+    transaction_count: u64,
+}
+
+#[derive(serde::Serialize, Tsify)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum PlainAccount {
     Basic(PlainBasicAccount),
     Vesting(PlainVestingContract),
     Htlc(PlainHtlcContract),
     Staking(PlainStakingContract),
+    Oracle(PlainOracleContract),
+    Bridge(PlainBridgeContract),
 }
 
 impl From<&nimiq_account::Account> for PlainAccount {
@@ -129,6 +151,26 @@ impl From<&nimiq_account::Account> for PlainAccount {
                     .iter()
                     .map(|slot| slot as u16)
                     .collect(),
+            }),
+            nimiq_account::Account::Oracle(acc) => PlainAccount::Oracle(PlainOracleContract {
+                balance: acc.balance.into(),
+                owner: acc.owner.to_user_friendly_address(),
+                hash_count: acc.hash_count,
+                hash_algorithm: match acc.hash_algorithm {
+                    nimiq_transaction::account::htlc_contract::HashType::Blake2b => "blake2b",
+                    nimiq_transaction::account::htlc_contract::HashType::Sha256 => "sha256",
+                    nimiq_transaction::account::htlc_contract::HashType::Sha512 => "sha512",
+                    nimiq_transaction::account::htlc_contract::HashType::Keccak256 => "keccak256",
+                }
+                .to_string(),
+                latest_index: acc.latest_index,
+            }),
+            nimiq_account::Account::Bridge(acc) => PlainAccount::Bridge(PlainBridgeContract {
+                balance: acc.balance.into(),
+                owner: acc.owner.to_user_friendly_address(),
+                oracle_address: acc.oracle_address.to_user_friendly_address(),
+                source_chain_id: acc.source_chain_id,
+                transaction_count: acc.transaction_count,
             }),
         }
     }

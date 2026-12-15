@@ -15,6 +15,7 @@ keywords.workspace = true
 workspace = true
 
 [dependencies]
+hex = "0.4"
 log = { workspace = true }
 serde = "1.0"
 thiserror = "2.0"
@@ -36,11 +37,13 @@ nimiq-vrf = { workspace = true }
 nimiq-utils = { workspace = true, features = ["key-rng"] }
 rand = "0.10"
 hex = "0.4"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3.27"
 
 nimiq-genesis-builder = { workspace = true }
 nimiq-test-log = { workspace = true }
 nimiq-test-utils = { workspace = true }
+nimiq-transaction-builder = { workspace = true }
 
 [features]
 accounts = ["interaction-traits", "nimiq-database", "nimiq-trie"]

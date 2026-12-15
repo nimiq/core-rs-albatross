@@ -362,6 +362,157 @@ pub enum TransactionCommand {
 
     /// Returns the status of the sync process.
     SyncStatus {},
+
+    /* Bridge contract transactions */
+    /// Sends a transaction creating a new bridge contract to the network.
+    CreateBridge {
+        /// The wallet used to sign the transaction and pay the fee.
+        /// The sender wallet must be unlocked prior to this action.
+        sender_wallet: Address,
+
+        /// The owner/operator of the bridge contract.
+        owner: Address,
+
+        /// The oracle contract address for state verification.
+        oracle_address: Address,
+
+        /// Source chain ID this bridge instance supports.
+        source_chain_id: u32,
+
+        /// Hex-encoded ChainConfig structure.
+        chain_config: String,
+
+        #[clap(flatten)]
+        tx_commons: TxCommonWithValue,
+    },
+
+    /// Sends a transaction depositing funds into an existing bridge contract to the network.
+    /// The funds are locked for transfer to the bridge's destination chain.
+    BridgeDeposit {
+        /// The deposit and the fee are sent from this wallet.
+        /// The sender wallet must be unlocked prior to this action.
+        sender_wallet: Address,
+
+        /// The address of the bridge contract.
+        bridge_address: Address,
+
+        /// The data (in hex) read by the bridge relayer. It describes where the funds go on the
+        /// destination chain.
+        data: String,
+
+        #[clap(flatten)]
+        tx_commons: TxCommonWithValue,
+    },
+
+    /// Sends a transaction releasing funds from a bridge contract to the network.
+    /// The release is proven by a burn of the corresponding tokens on the source chain. The fee is
+    /// taken from the burned amount, so its value plus its fee must equal the burned amount.
+    BridgeRelease {
+        /// The target of the burn transaction. This wallet signs the burn proof and receives the
+        /// funds. The target wallet must be unlocked prior to this action.
+        target_wallet: Address,
+
+        /// The address of the bridge contract.
+        bridge_address: Address,
+
+        /// The raw burn transaction (in hex).
+        burn_transaction_data: String,
+
+        /// The serialized `AnyMerkleProof` of the burn transaction (in hex).
+        merkle_proof: String,
+
+        /// The index of the oracle state the Merkle proof is verified against.
+        oracle_state_index: u64,
+
+        #[clap(flatten)]
+        tx_commons: TxCommonWithValue,
+    },
+
+    /* Oracle contract transactions */
+    /// Sends a transaction creating a new oracle contract to the network.
+    CreateOracle {
+        /// The wallet used to sign the transaction and pay the fee.
+        /// The sender wallet must be unlocked prior to this action.
+        sender_wallet: Address,
+
+        /// The owner of the oracle contract.
+        owner: Address,
+
+        /// The number of slots of the ring buffer, at most 500. The value must deposit 1,000 NIM
+        /// per slot, which withdrawing the oracle returns.
+        hash_count: u16,
+
+        /// The hashing algorithm of every hash the oracle stores. It cannot be changed later.
+        #[clap(value_enum)]
+        hash_algorithm: HashAlgorithm,
+
+        #[clap(flatten)]
+        tx_commons: TxCommonWithValue,
+    },
+
+    /// Sends a transaction appending hashes to an existing oracle contract to the network.
+    UpdateOracle {
+        /// The fee will be paid from this wallet.
+        /// The sender wallet must be unlocked prior to this action.
+        sender_wallet: Address,
+
+        /// The owner of the oracle contract, who signs the update.
+        /// The owner wallet must be unlocked prior to this action.
+        owner_wallet: Address,
+
+        /// The address of the oracle contract.
+        oracle_address: Address,
+
+        /// The hashing algorithm of the hashes. It must match the one used by the oracle.
+        #[clap(value_enum)]
+        hash_algorithm: HashAlgorithm,
+
+        /// The hashes to append.
+        #[clap(required = true)]
+        hashes: Vec<String>,
+
+        #[clap(flatten)]
+        tx_commons: TxCommon,
+    },
+
+    /// Sends a transaction transferring ownership of an oracle contract to the network.
+    ChangeOracleOwner {
+        /// The fee will be paid from this wallet.
+        /// The sender wallet must be unlocked prior to this action.
+        sender_wallet: Address,
+
+        /// The current owner of the oracle contract, who signs the change.
+        /// The owner wallet must be unlocked prior to this action.
+        owner_wallet: Address,
+
+        /// The address of the oracle contract.
+        oracle_address: Address,
+
+        /// The address of the new owner.
+        new_owner: Address,
+
+        #[clap(flatten)]
+        tx_commons: TxCommon,
+    },
+
+    /// Sends a transaction withdrawing `value` of an oracle contract's deposit to the network. The
+    /// fee must be zero. Each withdrawal deletes at most 50 of the oracle's written slots, so a
+    /// large oracle is withdrawn in several; the one that takes the last of the balance deletes
+    /// the contract.
+    DeleteOracle {
+        /// The owner of the oracle contract, who signs the transaction.
+        /// The owner wallet must be unlocked prior to this action.
+        owner_wallet: Address,
+
+        /// The address of the oracle contract.
+        oracle_address: Address,
+
+        /// The address of the basic account that receives the deposit.
+        recipient: Address,
+
+        #[clap(flatten)]
+        tx_commons: TxCommonWithValue,
+    },
 }
 
 impl TransactionCommand {
@@ -909,6 +1060,266 @@ impl HandleSubcommand for TransactionCommand {
             TransactionCommand::SendRawTransaction { raw_tx } => {
                 let tx = client.consensus.send_raw_transaction(raw_tx).await?;
                 println!("{tx:#?}");
+            }
+            TransactionCommand::CreateBridge {
+                sender_wallet,
+                owner,
+                oracle_address,
+                source_chain_id,
+                chain_config,
+                tx_commons,
+            } => {
+                if tx_commons.common_tx_fields.dry {
+                    let tx = client
+                        .consensus
+                        .create_new_bridge_transaction(
+                            sender_wallet,
+                            owner,
+                            oracle_address,
+                            source_chain_id,
+                            chain_config,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_new_bridge_transaction(
+                            sender_wallet,
+                            owner,
+                            oracle_address,
+                            source_chain_id,
+                            chain_config,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
+            }
+            TransactionCommand::CreateOracle {
+                sender_wallet,
+                owner,
+                hash_count,
+                hash_algorithm,
+                tx_commons,
+            } => {
+                if tx_commons.common_tx_fields.dry {
+                    let tx = client
+                        .consensus
+                        .create_new_oracle_transaction(
+                            sender_wallet,
+                            owner,
+                            hash_count,
+                            hash_algorithm.into(),
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_new_oracle_transaction(
+                            sender_wallet,
+                            owner,
+                            hash_count,
+                            hash_algorithm.into(),
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
+            }
+            TransactionCommand::BridgeDeposit {
+                sender_wallet,
+                bridge_address,
+                data,
+                tx_commons,
+            } => {
+                if tx_commons.common_tx_fields.dry {
+                    let tx = client
+                        .consensus
+                        .create_bridge_deposit_transaction(
+                            sender_wallet,
+                            bridge_address,
+                            data,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_bridge_deposit_transaction(
+                            sender_wallet,
+                            bridge_address,
+                            data,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
+            }
+            TransactionCommand::BridgeRelease {
+                target_wallet,
+                bridge_address,
+                burn_transaction_data,
+                merkle_proof,
+                oracle_state_index,
+                tx_commons,
+            } => {
+                if tx_commons.common_tx_fields.dry {
+                    let tx = client
+                        .consensus
+                        .create_bridge_release_transaction(
+                            target_wallet,
+                            bridge_address,
+                            burn_transaction_data,
+                            merkle_proof,
+                            oracle_state_index,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_bridge_release_transaction(
+                            target_wallet,
+                            bridge_address,
+                            burn_transaction_data,
+                            merkle_proof,
+                            oracle_state_index,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
+            }
+            TransactionCommand::UpdateOracle {
+                sender_wallet,
+                owner_wallet,
+                oracle_address,
+                hash_algorithm,
+                hashes,
+                tx_commons,
+            } => {
+                let hashes = hashes
+                    .into_iter()
+                    .map(|hash| Self::parse_hash(&hash_algorithm, hash))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if tx_commons.dry {
+                    let tx = client
+                        .consensus
+                        .create_update_oracle_transaction(
+                            sender_wallet,
+                            owner_wallet,
+                            oracle_address,
+                            hashes,
+                            tx_commons.fee,
+                            tx_commons.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_update_oracle_transaction(
+                            sender_wallet,
+                            owner_wallet,
+                            oracle_address,
+                            hashes,
+                            tx_commons.fee,
+                            tx_commons.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
+            }
+            TransactionCommand::ChangeOracleOwner {
+                sender_wallet,
+                owner_wallet,
+                oracle_address,
+                new_owner,
+                tx_commons,
+            } => {
+                if tx_commons.dry {
+                    let tx = client
+                        .consensus
+                        .create_change_oracle_owner_transaction(
+                            sender_wallet,
+                            owner_wallet,
+                            oracle_address,
+                            new_owner,
+                            tx_commons.fee,
+                            tx_commons.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_change_oracle_owner_transaction(
+                            sender_wallet,
+                            owner_wallet,
+                            oracle_address,
+                            new_owner,
+                            tx_commons.fee,
+                            tx_commons.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
+            }
+            TransactionCommand::DeleteOracle {
+                owner_wallet,
+                oracle_address,
+                recipient,
+                tx_commons,
+            } => {
+                if tx_commons.common_tx_fields.dry {
+                    let tx = client
+                        .consensus
+                        .create_delete_oracle_transaction(
+                            owner_wallet,
+                            oracle_address,
+                            recipient,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{tx:#?}");
+                } else {
+                    let txid = client
+                        .consensus
+                        .send_delete_oracle_transaction(
+                            owner_wallet,
+                            oracle_address,
+                            recipient,
+                            tx_commons.value,
+                            tx_commons.common_tx_fields.fee,
+                            tx_commons.common_tx_fields.validity_start_height,
+                        )
+                        .await?;
+                    println!("{txid:#?}");
+                }
             }
         }
         Ok(client)

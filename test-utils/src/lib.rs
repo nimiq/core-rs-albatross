@@ -5,6 +5,7 @@ pub mod blockchain;
 pub mod blockchain_events_broadcast;
 pub mod blockchain_with_rng;
 pub mod bls;
+pub mod bridge;
 pub mod mock_node;
 pub mod node;
 pub mod test_custom_block;

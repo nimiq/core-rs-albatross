@@ -5,6 +5,8 @@ use nimiq_primitives::{account::AccountError, trie::error::MerkleRadixTrieError}
 use nimiq_transaction::{inherent::Inherent, Transaction};
 use thiserror::Error;
 
+#[cfg(feature = "interaction-traits")]
+pub use crate::account::bridge_contract::PendingRelease;
 #[cfg(feature = "accounts")]
 pub use crate::accounts::{Accounts, AccountsTrie};
 #[cfg(feature = "interaction-traits")]
@@ -13,8 +15,13 @@ pub use crate::data_store::{DataStore, DataStoreRead, DataStoreWrite};
 pub use crate::interaction_traits::*;
 pub use crate::{
     account::{
-        basic_account::BasicAccount, htlc_contract::HashedTimeLockedContract, staking_contract::*,
-        vesting_contract::VestingContract, Account,
+        basic_account::BasicAccount,
+        bridge_contract::{BridgeContract, BurnProofError, BurnRecordError},
+        htlc_contract::HashedTimeLockedContract,
+        oracle_contract::{OracleContract, OracleContractStore},
+        staking_contract::*,
+        vesting_contract::VestingContract,
+        Account,
     },
     data_store_ops::DataStoreReadOps,
     logs::*,
