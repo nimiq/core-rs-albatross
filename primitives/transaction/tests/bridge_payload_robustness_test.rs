@@ -136,7 +136,6 @@ fn is_typed_rejection(error: &BridgeError) -> bool {
             | BridgeError::InvalidRecipientData
             | BridgeError::InvalidAmount
             | BridgeError::InvalidAddress(_)
-            | BridgeError::InvalidValidityHeight
             | BridgeError::InvalidChainId
     )
 }
@@ -145,10 +144,6 @@ fn is_typed_rejection(error: &BridgeError) -> bool {
 fn assert_well_formed(parsed: &ParsedBurnData, context: &str) {
     assert_ne!(parsed.amount, Coin::ZERO, "{context}: zero amount parsed");
     assert_ne!(parsed.target_nonce, 0, "{context}: zero nonce parsed");
-    assert_ne!(
-        parsed.burn_block_height, 0,
-        "{context}: zero burn height parsed"
-    );
     assert_ne!(parsed.target_chain_id, 0, "{context}: zero chain id parsed");
 }
 
@@ -354,13 +349,12 @@ fn random_payloads_against_real_programs_never_panic_and_only_fail_with_typed_er
 // Random programs against random payloads
 // ---------------------------------------------------------------------------------------------
 
-/// Names a random program stores under: the seven the release path looks up, plus a scratch name
+/// Names a random program stores under: the six the release path looks up, plus a scratch name
 /// and an empty one.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 8] = [
     "amount",
     "target_address",
     "target_nonce",
-    "burn_block_height",
     "target_chain_id",
     "source_contract",
     "bridge_address",

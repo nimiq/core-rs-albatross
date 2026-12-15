@@ -116,8 +116,9 @@ fn expected_amoy_program() -> ValidationProgram {
         ValidationOp::PushConst(NONCE_OFFSET),
         ValidationOp::LoadEvmU64,
         ValidationOp::Store("target_nonce".to_string()),
-        // burn_block_height: re-reads the nonce word and combines it with u32::MAX. See
-        // `amoy_burn_block_height_is_a_logical_flag_not_a_masked_nonce` for what this yields.
+        // burn_block_height: re-reads the nonce word and combines it with u32::MAX, which the
+        // release path doesn't read. For what this yields, see
+        // `amoy_burn_block_height_is_a_logical_flag_not_a_masked_nonce`.
         ValidationOp::PushConst(NONCE_OFFSET),
         ValidationOp::LoadEvmU64,
         ValidationOp::PushConst(u32::MAX as u64),
@@ -429,10 +430,10 @@ fn amoy_program_reads_the_amount_in_luna_unscaled() {
 
 /// `And` is a logical operator in this VM, not a bitwise mask, so `nonce AND u32::MAX` collapses
 /// to 1 for every non-zero nonce rather than yielding the low 32 bits. `burn_block_height` is
-/// therefore a constant 1 on Amoy, not a height. Nothing in the release path reads it beyond a
-/// non-zero check, so this is currently harmless -- but it is pinned here because a program that
-/// parses but extracts the wrong field is exactly what these golden tests exist to surface, and
-/// because a future bitwise `And` would silently change what this deployed program computes.
+/// therefore a constant 1 on Amoy, not a height. The release path doesn't read it, so this is
+/// harmless -- but it is pinned here because a program that parses but extracts the wrong field
+/// is exactly what these golden tests exist to surface, and because a future bitwise `And` would
+/// silently change what this deployed program computes.
 #[test]
 fn amoy_burn_block_height_is_a_logical_flag_not_a_masked_nonce() {
     let config = amoy_chain_config();
@@ -446,7 +447,7 @@ fn amoy_burn_block_height_is_a_logical_flag_not_a_masked_nonce() {
         );
     }
 
-    // A zero nonce makes the flag zero, and `ParsedBurnData` rejects both.
+    // A zero nonce makes the flag zero, and `ParsedBurnData` rejects the nonce.
     let payload = burn_payload([0x44; 20], 0, LUNA_PER_NIM as u128);
     assert_eq!(
         extract(&config, &payload, "burn_block_height"),
