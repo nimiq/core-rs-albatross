@@ -259,7 +259,7 @@ fn network_impl(network_id: NetworkId) -> Option<&'static NetworkInfo> {
                         name: "dev-albatross",
                         genesis: read_genesis_config(Path::new(&p))
                             .expect("failure reading provided NIMIQ_OVERRIDE_DEVNET_CONFIG"),
-                        max_supported_version: 2, // This should only be increased when a new hard fork code is released
+                        max_supported_version: 3, // This should only be increased when a new hard fork code is released
                                                   // VERY IMPORTANT: This should be changed accordingly in `NetworkInfo`.
                     })
                 }) {
@@ -273,7 +273,7 @@ fn network_impl(network_id: NetworkId) -> Option<&'static NetworkInfo> {
                     env!("OUT_DIR"),
                     "/genesis/dev-albatross/genesis.rs",
                 )),
-                max_supported_version: 2,
+                max_supported_version: 3,
             };
             &INFO
         }

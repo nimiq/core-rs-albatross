@@ -550,7 +550,7 @@ impl GenesisBuilder {
         // The header
         let header = MacroHeader {
             network: self.network,
-            version: 1,
+            version: 3,
             block_number: self.block_number,
             round: 0,
             timestamp: timestamp.unix_timestamp() as u64 * 1000,
