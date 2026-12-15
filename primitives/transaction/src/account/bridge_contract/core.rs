@@ -119,7 +119,8 @@ pub enum Endianness {
 pub enum AddressFormat {
     /// Nimiq address format (20 bytes)
     Nimiq,
-    /// Ethereum address format (20 bytes, EVM-compatible)
+    /// Ethereum address format (20 bytes, EVM-compatible). A bridge of this format takes only
+    /// locks that its source contract, an EvmBridge, can mint: see [`EvmLock`](super::EvmLock).
     Ethereum,
     /// Bitcoin address format (variable length, base58 encoded)
     Bitcoin,
@@ -138,7 +139,8 @@ pub struct ChainConfig {
     pub chain_id: u32,
     /// Hash function used by the source chain for Merkle tree construction
     pub hash_function: AnyHash,
-    /// Address format and validation rules for the chain
+    /// Address format and validation rules for the chain. `Ethereum` also decides how the bridge
+    /// reads its locks.
     pub address_format: AddressFormat,
     /// Byte order used by the chain for data encoding
     pub endianness: Endianness,

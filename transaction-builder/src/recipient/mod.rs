@@ -224,8 +224,10 @@ impl Recipient {
     /// Creates a `Recipient` that deposits funds into the existing bridge contract at `address`,
     /// locking them for transfer to the bridge's destination chain.
     ///
-    /// The bridge contract does not interpret `data`; it is carried in the transaction for the
-    /// off-chain relayer, which reads the destination of the deposit from it.
+    /// `data` says who may mint the deposit on the destination chain. A bridge whose source chain
+    /// uses Ethereum addresses takes only the 56 bytes of an `EvmLock` naming its own source chain
+    /// and contract: another deposit fails, and its sender pays only the fee. A bridge of another
+    /// address format does not interpret `data`.
     pub fn new_bridge_deposit(address: Address, data: Vec<u8>) -> Self {
         Recipient::Bridge { address, data }
     }
