@@ -17,7 +17,7 @@ use nimiq_rpc_interface::{
 use nimiq_serde::{Deserialize, Serialize};
 use nimiq_transaction::{
     account::{
-        bridge_contract::{AnyMerkleProof, OutgoingTransaction},
+        bridge_contract::{AnyMerkleProof, ChainConfig, OutgoingTransaction},
         htlc_contract::{AnyHash, HashType, PreImage},
     },
     SignatureProof, Transaction,
@@ -161,6 +161,15 @@ fn parse_burn_proof(
         oracle_state_index,
     )
     .map_err(|error| Error::InvalidArgument(format!("Burn Transaction Data: {error}")))
+}
+
+/// Parses a hex-encoded chain config, refusing any bytes after it. `source_contract` is its last
+/// field, so trailing bytes usually mean a contract longer than its length prefix, such as a
+/// left-padded 32-byte word, and reading only up to that length would bind the bridge to another
+/// contract.
+fn parse_chain_config(chain_config: &str) -> Result<ChainConfig, Error> {
+    ChainConfig::deserialize_all(&hex::decode(chain_config)?)
+        .map_err(|error| Error::InvalidArgument(format!("Chain Config: {error}")))
 }
 
 /// Checks a release that `target` signs and receives against the bridge at `bridge_address`, its
@@ -1449,11 +1458,7 @@ impl ConsensusInterface for ConsensusDispatcher {
         fee: Coin,
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<String, (), Self::Error> {
-        use nimiq_transaction::account::bridge_contract::ChainConfig;
-
-        // Deserialize the chain_config from hex string
-        let chain_config_bytes = hex::decode(chain_config)?;
-        let chain_config: ChainConfig = Deserialize::deserialize_from_vec(&chain_config_bytes)?;
+        let chain_config = parse_chain_config(&chain_config)?;
 
         let transaction = TransactionBuilder::new_create_bridge(
             &self.get_wallet_keypair(&wallet)?,
@@ -1814,6 +1819,7 @@ mod tests {
     use nimiq_hash::{Blake2bHash, Blake2bHasher, HashOutput, Hasher};
     use nimiq_keys::Address;
     use nimiq_primitives::{coin::Coin, policy::Policy};
+    use nimiq_serde::{Deserialize, Serialize};
     use nimiq_transaction::account::{
         bridge_contract::{
             AddressFormat, AnyMerkleProof, ChainConfig, Endianness, OutgoingTransaction,
@@ -1823,7 +1829,7 @@ mod tests {
     };
     use nimiq_utils::merkle::{MerklePath, MerkleProof};
 
-    use super::verify_bridge_release;
+    use super::{parse_chain_config, verify_bridge_release};
 
     const CHAIN_ID: u32 = 1;
     const AMOUNT: u64 = 500;
@@ -2016,6 +2022,30 @@ mod tests {
             error.contains(reason),
             "{error:?} does not mention {reason:?}"
         );
+    }
+
+    /// A chain config whose `source_contract` is a left-padded 32-byte word behind a 20-byte
+    /// length is refused. Read up to that length, the contract would be 12 zero bytes and the
+    /// first 8 bytes of the address.
+    #[test]
+    fn refuses_a_chain_config_with_trailing_bytes() {
+        let config = bridge(0).chain_config;
+        let encoded = config.serialize_to_vec();
+        assert!(encoded.ends_with(&SOURCE_CONTRACT));
+        assert_eq!(parse_chain_config(&hex::encode(&encoded)).unwrap(), config);
+
+        let mut word = [0u8; 32];
+        word[12..].copy_from_slice(&SOURCE_CONTRACT);
+        let mut padded = encoded[..encoded.len() - SOURCE_CONTRACT.len()].to_vec();
+        padded.extend_from_slice(&word);
+
+        let truncated = ChainConfig::deserialize_from_vec(&padded).unwrap();
+        assert_eq!(truncated.source_contract, word[..20]);
+        assert!(parse_chain_config(&hex::encode(&padded)).is_err());
+
+        let mut extended = encoded.clone();
+        extended.push(0);
+        assert!(parse_chain_config(&hex::encode(&extended)).is_err());
     }
 
     #[test]
