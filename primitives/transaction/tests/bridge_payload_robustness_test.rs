@@ -18,7 +18,7 @@ use nimiq_transaction::{
     account::htlc_contract::{AnyHash, AnyHash32},
     bridge_contract::{
         AddressFormat, AnyMerkleProof, BridgeError, ChainConfig, Endianness, OutgoingTransaction,
-        ParsedBurnData, ValidationOp, ValidationProgram,
+        ParsedBurnData, StackValue, UnreleasableProgram, ValidationOp, ValidationProgram,
     },
 };
 use nimiq_utils::merkle::MerklePath;
@@ -42,6 +42,8 @@ const HANG_BUDGET: Duration = Duration::from_secs(60);
 
 const RANDOM_PAYLOADS_PER_PROGRAM: usize = 1_000;
 const RANDOM_PROGRAMS: usize = 3_000;
+const CHECKED_PROGRAMS: usize = 20_000;
+const PAYLOADS_PER_CHECKED_PROGRAM: usize = 4;
 
 /// Little-endian fixed-offset program: target_address [0..20], amount [20..28],
 /// target_nonce [28..36], burn_block_height [36..40], target_chain_id [40..44],
@@ -493,5 +495,86 @@ fn random_programs_over_random_payloads_terminate_and_only_fail_with_typed_error
                 ),
             }
         }
+    });
+}
+
+/// `le_program` with up to four random operations spliced in, each after up to two constants it
+/// may pop, so that many runs over `le_payload` complete and store all six names.
+fn spliced_program(rng: &mut impl RngExt) -> ValidationProgram {
+    let mut operations = le_program().operations;
+    for _ in 0..rng.random_range(1..=4) {
+        let index = rng.random_range(0..=operations.len());
+        let mut spliced: Vec<_> = (0..rng.random_range(0..=2))
+            .map(|_| ValidationOp::PushConst(random_u64(rng)))
+            .collect();
+        let len = operations.len() + spliced.len() + 1;
+        spliced.push(random_op(rng, index + spliced.len(), len));
+        operations.splice(index..index, spliced);
+    }
+    ValidationProgram::new(operations)
+}
+
+/// Creation must never refuse a program that a record can make release. Whenever the VM runs a
+/// program to the end, `check_releasable` must not find that every path fails, and whenever the
+/// run stores the six names a release reads, each with a type the release accepts, it must accept
+/// the program.
+#[test]
+fn creation_never_refuses_a_program_that_a_record_runs_through() {
+    // Each name a release reads, and whether it reads a number or bytes.
+    const RELEASE_FIELDS: [(&str, bool); 6] = [
+        ("amount", true),
+        ("target_address", false),
+        ("target_nonce", true),
+        ("target_chain_id", true),
+        ("source_contract", false),
+        ("bridge_address", false),
+    ];
+    within_budget(|| {
+        let mut rng = test_rng(true);
+        let (mut completed, mut stored_all) = (0, 0);
+        for i in 0..CHECKED_PROGRAMS {
+            let spliced = i % 2 == 1;
+            let program = if spliced {
+                spliced_program(&mut rng)
+            } else {
+                random_program(&mut rng)
+            };
+            let verdict = program.check_releasable();
+            for _ in 0..PAYLOADS_PER_CHECKED_PROGRAM {
+                let payload = if spliced && rng.random_bool(0.75) {
+                    le_payload()
+                } else {
+                    random_payload(&mut rng)
+                };
+                let Ok(result) = program.extract_only(&payload) else {
+                    continue;
+                };
+                let context = format!("{:?} over {payload:?}", program.operations);
+                completed += 1;
+                assert_ne!(
+                    verdict,
+                    Err(UnreleasableProgram::NoPathCompletes),
+                    "{context}"
+                );
+
+                let stores_all = RELEASE_FIELDS.iter().all(|(name, number)| {
+                    match result.extracted_values.get(*name) {
+                        Some(StackValue::Bytes(_)) => !number,
+                        Some(StackValue::U64(_) | StackValue::U32(_)) => *number,
+                        None => false,
+                    }
+                });
+                if stores_all {
+                    stored_all += 1;
+                    assert_eq!(verdict, Ok(()), "{context}");
+                }
+            }
+        }
+        // The sweep is only as good as the runs that get through.
+        assert!(completed > 3_000, "only {completed} runs completed");
+        assert!(
+            stored_all > 2_000,
+            "only {stored_all} runs stored all six names"
+        );
     });
 }

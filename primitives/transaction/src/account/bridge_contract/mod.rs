@@ -12,10 +12,11 @@ use crate::{
 // Module declarations
 mod core;
 pub mod decode_arithmetic;
+mod program_check;
 pub mod structs;
 
-// Re-export everything from core and structs
-pub use self::{core::*, structs::*};
+// Re-export everything from core, program_check and structs
+pub use self::{core::*, program_check::*, structs::*};
 
 /// The verifier trait for a bridge contract. This only uses data available in the transaction.
 pub struct BridgeContractVerifier {}

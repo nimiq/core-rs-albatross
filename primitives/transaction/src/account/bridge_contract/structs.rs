@@ -99,6 +99,10 @@ impl CreationTransactionData {
                 _ => {}
             }
         }
+        if let Err(reason) = self.chain_config.validation_program.check_releasable() {
+            warn!("Invalid creation data: the validation program can never release, {reason}");
+            return Err(TransactionError::InvalidData);
+        }
         Ok(())
     }
 }
