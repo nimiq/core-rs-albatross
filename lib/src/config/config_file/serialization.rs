@@ -11,32 +11,6 @@ where
     Coin::try_from(value).map_err(Error::custom)
 }
 
-#[allow(dead_code)]
-pub(crate) fn deserialize_string<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: FromStr,
-    T::Err: Display,
-{
-    let value = String::deserialize(deserializer)?;
-    T::from_str(&value).map_err(Error::custom)
-}
-
-// NOTE: This is currently unused, but might be used in future.
-#[allow(dead_code)]
-pub(crate) fn deserialize_string_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: FromStr,
-    T::Err: Display,
-{
-    let values = Vec::<String>::deserialize(deserializer)?;
-    values
-        .iter()
-        .map(|value| T::from_str(value).map_err(Error::custom))
-        .collect()
-}
-
 pub(crate) fn deserialize_string_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,

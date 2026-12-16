@@ -160,29 +160,10 @@ impl Level {
 
 #[cfg(test)]
 mod test {
-    use nimiq_collections::bitset::BitSet;
     use nimiq_test_log::test;
     use rand::RngExt;
-    use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::contribution::{AggregatableContribution, ContributionError};
-
-    /// Dump Aggregate adding numbers.
-    #[derive(Clone, Debug, Serialize, Deserialize)]
-    pub struct Contribution {
-        contributors: BitSet,
-    }
-
-    impl AggregatableContribution for Contribution {
-        fn contributors(&self) -> BitSet {
-            self.contributors.clone()
-        }
-
-        fn combine(&mut self, _other_contribution: &Self) -> Result<(), ContributionError> {
-            unimplemented!()
-        }
-    }
 
     #[test]
     fn it_can_handle_empty_level() {

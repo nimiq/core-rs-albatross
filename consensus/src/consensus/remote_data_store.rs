@@ -4,7 +4,7 @@ use std::{
 };
 
 use futures::StreamExt;
-use nimiq_account::{Staker, StakingContractStore, Tombstone, Validator};
+use nimiq_account::{Staker, StakingContractStore, Validator};
 use nimiq_block::Block;
 use nimiq_blockchain_interface::AbstractBlockchain;
 use nimiq_blockchain_proxy::BlockchainProxy;
@@ -24,7 +24,6 @@ use crate::messages::RequestTrieProof;
 /// contract such as:
 /// - Validators
 /// - Stakers
-/// - Tombstones
 ///
 /// It also serves as an utility function to extract any type from the Accounts Trie
 /// remotely.
@@ -43,8 +42,6 @@ enum RemoteDataStoreOps {
     Validator(Vec<Address>),
     /// Gets a set of stakers by their addresses
     Staker(Vec<Address>),
-    /// Gets a set of tombstones by their addresses
-    Tombstone(Vec<Address>),
 }
 
 impl<N: Network> RemoteDataStore<N> {
@@ -212,17 +209,6 @@ impl<N: Network> RemoteDataStore<N> {
         self.exec(RemoteDataStoreOps::Staker(addresses)).await
     }
 
-    /// Gets a set of tombstones given their addresses. The returned type is a
-    /// BTreeMap of addresses to an optional `Tombstone`. If a tombstone was not
-    /// found, then `None` is returned in its corresponding entry.
-    #[allow(dead_code)]
-    pub(crate) async fn get_tombstones(
-        &self,
-        addresses: Vec<Address>,
-    ) -> Result<BTreeMap<Address, Option<Tombstone>>, RequestError> {
-        self.exec(RemoteDataStoreOps::Tombstone(addresses)).await
-    }
-
     /// Executes a remote data store operation by converting addresses into trie keys,
     /// querying remote peers for their values, and returning a map of addresses to their stored items.
     async fn exec<T: Deserialize + Clone>(
@@ -243,14 +229,6 @@ impl<N: Network> RemoteDataStore<N> {
                 HashMap::from_iter(addresses.iter().map(|address| {
                     (
                         &staking_contract_key + &StakingContractStore::staker_key(address),
-                        address.clone(),
-                    )
-                }))
-            }
-            RemoteDataStoreOps::Tombstone(addresses) => {
-                HashMap::from_iter(addresses.iter().map(|address| {
-                    (
-                        &staking_contract_key + &StakingContractStore::tombstone_key(address),
                         address.clone(),
                     )
                 }))

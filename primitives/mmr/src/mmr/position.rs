@@ -12,8 +12,6 @@ pub(crate) struct Position {
     pub(crate) right_node: bool,
 }
 
-// We have some convenience functions that are not used yet.
-#[allow(dead_code)]
 impl Position {
     pub(crate) fn sibling(&self) -> Position {
         let sibling_offset = (2 << self.height) - 1; // 2^(h+1) - 1
@@ -63,32 +61,6 @@ impl Position {
             });
         }
         None
-    }
-
-    pub(crate) fn leftmost_leaf(&self) -> Position {
-        if self.height == 0 {
-            return *self;
-        }
-
-        let leftmost_leaf_offset = (2 << self.height) - 2; // 2^(h+1) - 2
-        Position {
-            index: self.index - leftmost_leaf_offset,
-            height: 0,
-            right_node: false,
-        }
-    }
-
-    pub(crate) fn rightmost_leaf(&self) -> Position {
-        if self.height == 0 {
-            return *self;
-        }
-
-        let rightmost_leaf_offset = self.height;
-        Position {
-            index: self.index - rightmost_leaf_offset,
-            height: 0,
-            right_node: true,
-        }
     }
 
     pub(crate) fn num_leaves(&self) -> usize {
@@ -207,8 +179,6 @@ mod tests {
             Sibling,
             LeftChild,
             RightChild,
-            LeftLeaf,
-            RightLeaf,
             Set,
         }
         let ops = vec![
@@ -217,14 +187,9 @@ mod tests {
             (Op::Parent, 6, 2, false),
             (Op::RightChild, 5, 1, true),
             (Op::RightChild, 4, 0, true),
-            (Op::LeftLeaf, 4, 0, true),
-            (Op::RightLeaf, 4, 0, true),
             (Op::Parent, 5, 1, true),
             (Op::Parent, 6, 2, false),
             (Op::Parent, 14, 3, false),
-            (Op::RightLeaf, 11, 0, true),
-            (Op::Set, 14, 3, false),
-            (Op::LeftLeaf, 0, 0, false),
             (Op::Set, 11, 0, true),
             (Op::Sibling, 10, 0, false),
             (Op::Parent, 12, 1, true),
@@ -236,8 +201,6 @@ mod tests {
                 Op::Sibling => pos.sibling(),
                 Op::LeftChild => pos.left_child().unwrap(),
                 Op::RightChild => pos.right_child().unwrap(),
-                Op::LeftLeaf => pos.leftmost_leaf(),
-                Op::RightLeaf => pos.rightmost_leaf(),
                 Op::Set => Position::from(index),
             };
 

@@ -14,7 +14,6 @@ use nimiq_transaction::Transaction;
 
 use crate::error::Error;
 
-#[allow(dead_code)]
 pub struct MempoolDispatcher {
     consensus: ConsensusProxy<Network>,
     mempool: Arc<Mempool>,
