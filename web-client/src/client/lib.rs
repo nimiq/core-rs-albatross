@@ -24,6 +24,7 @@ pub use nimiq::{
 use nimiq_blockchain_interface::{AbstractBlockchain, BlockchainEvent};
 use nimiq_bls::LazyPublicKey;
 use nimiq_consensus::{messages::AddressNotification, ConsensusEvent};
+use nimiq_genesis::genesis_commits_to_history;
 use nimiq_hash::Blake2bHash;
 use nimiq_network_interface::{
     network::{CloseReason, Network, NetworkEvent},
@@ -835,7 +836,7 @@ impl Client {
                 min_peers.unwrap_or(1),
                 limit,
                 start_at,
-                true,
+                self.has_pre_genesis_history(),
             )
             .await?;
 
@@ -908,7 +909,8 @@ impl Client {
             }
         }
 
-        let include_pre_genesis = since_block_height < Policy::genesis_block_number();
+        let include_pre_genesis =
+            since_block_height < Policy::genesis_block_number() && self.has_pre_genesis_history();
 
         // Fetch transaction receipts.
         let receipts: HashMap<_, _> = self
@@ -1572,6 +1574,19 @@ mod tests {
 }
 
 impl Client {
+    /// Whether the chain has transactions from before genesis, which address history queries
+    /// then have to include.
+    fn has_pre_genesis_history(&self) -> bool {
+        genesis_commits_to_history(
+            &self
+                .inner
+                .consensus_proxy()
+                .blockchain
+                .read()
+                .get_genesis_block(),
+        )
+    }
+
     fn unpack_addresses(
         addresses: &AddressAnyArrayType,
     ) -> Result<Vec<nimiq_keys::Address>, JsError> {
