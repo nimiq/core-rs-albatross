@@ -4,6 +4,7 @@ extern crate log;
 pub use block_production::{BlockProducer, BlockProducerError};
 pub use blockchain::{
     blockchain::{Blockchain, BlockchainConfig, TransactionVerificationCache},
+    keccak256_proof::{Keccak256ProofError, Keccak256TransactionProof},
     PostValidationHook,
 };
 pub use history::*;

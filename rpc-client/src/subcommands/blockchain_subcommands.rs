@@ -50,6 +50,12 @@ pub enum BlockchainCommand {
         hash: Blake2bHash,
     },
 
+    /// Query a raw transaction (hex-encoded) from the blockchain.
+    RawTransaction {
+        /// The transaction hash.
+        hash: Blake2bHash,
+    },
+
     /// Query for all transactions present within a block or batch.
     /// Block or batch number arguments are mutually exclusive, only exactly one of them can be provided.
     #[clap(group(
@@ -191,6 +197,21 @@ pub enum BlockchainCommand {
         #[clap(short = 'l', long, value_enum)]
         log_types: Vec<LogType>,
     },
+
+    /// Gets the Keccak256 history root for a given macro block.
+    Keccak256HistoryRoot {
+        /// The macro block number to get the history root for.
+        block_number: u32,
+    },
+
+    /// Gets a Keccak256-based Merkle proof for a transaction at a given macro block.
+    Keccak256TransactionProof {
+        /// The macro block number.
+        block_number: u32,
+
+        /// The transaction hash.
+        transaction_hash: Blake2bHash,
+    },
 }
 
 #[async_trait]
@@ -242,6 +263,16 @@ impl HandleSubcommand for BlockchainCommand {
                 println!(
                     "{:#?}",
                     client.blockchain.get_transaction_by_hash(hash).await?
+                )
+            }
+            BlockchainCommand::RawTransaction { hash } => {
+                println!(
+                    "{}",
+                    client
+                        .blockchain
+                        .get_raw_transaction_by_hash(hash)
+                        .await?
+                        .data
                 )
             }
             BlockchainCommand::Transactions {
@@ -404,6 +435,27 @@ impl HandleSubcommand for BlockchainCommand {
                 while let Some(blocklog) = stream.next().await {
                     println!("{blocklog:#?}");
                 }
+            }
+            BlockchainCommand::Keccak256HistoryRoot { block_number } => {
+                println!(
+                    "{:#?}",
+                    client
+                        .blockchain
+                        .get_keccak256_history_root(block_number)
+                        .await?
+                )
+            }
+            BlockchainCommand::Keccak256TransactionProof {
+                block_number,
+                transaction_hash,
+            } => {
+                println!(
+                    "{:#?}",
+                    client
+                        .blockchain
+                        .get_keccak256_transaction_proof(block_number, transaction_hash)
+                        .await?
+                )
             }
         }
         Ok(client)

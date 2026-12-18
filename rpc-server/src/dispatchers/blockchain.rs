@@ -1,10 +1,13 @@
 use async_trait::async_trait;
 use futures::{future, stream::BoxStream, StreamExt};
 use nimiq_account::{BlockLog as BBlockLog, TransactionLog};
-use nimiq_blockchain::interface::{HistoryIndexInterface, HistoryInterface};
+use nimiq_blockchain::{
+    interface::{HistoryIndexInterface, HistoryInterface},
+    Keccak256ProofError,
+};
 use nimiq_blockchain_interface::{AbstractBlockchain, BlockchainEvent};
 use nimiq_blockchain_proxy::{BlockchainProxy, BlockchainReadProxy};
-use nimiq_hash::Blake2bHash;
+use nimiq_hash::{Blake2bHash, HashOutput};
 use nimiq_keys::Address;
 use nimiq_primitives::{key_nibbles::KeyNibbles, networks::NetworkId, policy::Policy};
 use nimiq_rpc_interface::{
@@ -15,6 +18,7 @@ use nimiq_rpc_interface::{
         Validator,
     },
 };
+use nimiq_serde::Serialize;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::error::Error;
@@ -175,6 +179,39 @@ impl BlockchainInterface for BlockchainDispatcher {
             )
             .ok_or_else(|| Error::TransactionNotFound(hash.clone()))?
             .into())
+        } else {
+            Err(Error::NotSupportedForLightBlockchain)
+        }
+    }
+
+    async fn get_raw_transaction_by_hash(
+        &self,
+        hash: Blake2bHash,
+    ) -> RPCResult<String, (), Self::Error> {
+        if let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() {
+            // Get the historic transaction that corresponds to this hash.
+            let hist_tx = blockchain
+                .history_store
+                .history_index()
+                .ok_or(Error::RequiresHistoryIndex)?
+                .get_hist_tx_by_hash(&hash, None)
+                .ok_or_else(|| Error::TransactionNotFound(hash.clone()))?;
+
+            // Extract the raw transaction from the historic transaction.
+            // Only basic transactions can be serialized as raw transactions.
+            // Reward, penalize, jail, and equivocation events are inherents and cannot be represented as raw transactions.
+            match hist_tx.data {
+                nimiq_transaction::historic_transaction::HistoricTransactionData::Basic(
+                    nimiq_transaction::ExecutedTransaction::Ok(tx),
+                ) => Ok(hex::encode(tx.serialize_to_vec()).into()),
+                nimiq_transaction::historic_transaction::HistoricTransactionData::Basic(
+                    nimiq_transaction::ExecutedTransaction::Err(tx, ..),
+                ) => Ok(hex::encode(tx.serialize_to_vec()).into()),
+                _ => Err(Error::InvalidArgument(
+                    "Transaction is an inherent and cannot be represented as a raw transaction"
+                        .to_string(),
+                )),
+            }
         } else {
             Err(Error::NotSupportedForLightBlockchain)
         }
@@ -786,5 +823,65 @@ impl BlockchainInterface for BlockchainDispatcher {
         } else {
             Err(Error::NotSupportedForLightBlockchain)
         }
+    }
+
+    async fn get_keccak256_history_root(
+        &self,
+        block_number: u32,
+    ) -> RPCResult<String, (), Self::Error> {
+        let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() else {
+            return Err(Error::NotSupportedForLightBlockchain);
+        };
+
+        let root = blockchain
+            .get_keccak256_history_root(block_number)
+            .map_err(|error| match error {
+                Keccak256ProofError::NotAMacroBlock(number) => Error::NotAMacroBlock(number),
+                Keccak256ProofError::BlockNotFound(number) => Error::BlockNotFound(number),
+                _ => Error::Keccak256HistoryNotFound,
+            })?;
+
+        // Format as hex string with "0x" prefix
+        Ok(format!("0x{}", hex::encode(root.as_bytes())).into())
+    }
+
+    async fn get_keccak256_transaction_proof(
+        &self,
+        block_number: u32,
+        transaction_hash: Blake2bHash,
+    ) -> RPCResult<nimiq_rpc_interface::types::MerklePathData, (), Self::Error> {
+        let BlockchainReadProxy::Full(blockchain) = self.blockchain.read() else {
+            return Err(Error::NotSupportedForLightBlockchain);
+        };
+
+        let served = blockchain
+            .get_keccak256_transaction_proof(&transaction_hash, block_number)
+            .map_err(|error| match error {
+                Keccak256ProofError::Disabled
+                | Keccak256ProofError::EmptyTree(_)
+                | Keccak256ProofError::ProofFailed => Error::Keccak256ProofGenerationFailed,
+                Keccak256ProofError::NoHistoryIndex => Error::RequiresHistoryIndex,
+                Keccak256ProofError::NotAMacroBlock(number) => Error::NotAMacroBlock(number),
+                Keccak256ProofError::BlockNotFound(number) => Error::BlockNotFound(number),
+                Keccak256ProofError::TransactionNotFound(_)
+                | Keccak256ProofError::NotInTreeAt(..)
+                | Keccak256ProofError::NotProvable => {
+                    Error::InvalidKeccak256Parameters(error.to_string())
+                }
+            })?;
+
+        // Convert proof to RPC response format with hex-encoded hashes
+        let merkle_path_data = nimiq_rpc_interface::types::MerklePathData::from_path(
+            served.proof,
+            served.historic_transaction,
+            Some(blockchain.block_number()),
+        )
+        .ok_or_else(|| {
+            Error::InvalidKeccak256Parameters(
+                "Failed to convert transaction to RPC format".to_string(),
+            )
+        })?;
+
+        Ok(merkle_path_data.into())
     }
 }

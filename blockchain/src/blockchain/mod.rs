@@ -6,6 +6,7 @@ pub mod accounts;
 pub mod blockchain;
 pub mod history_sync;
 pub mod inherents;
+pub mod keccak256_proof;
 pub mod macro_sync;
 pub mod push;
 pub(super) mod rebranch_utils;

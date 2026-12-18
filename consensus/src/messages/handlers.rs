@@ -16,7 +16,7 @@ use nimiq_block::BlockInclusionProof;
 #[cfg(feature = "full")]
 use nimiq_blockchain::interface::{HistoryIndexInterface, HistoryInterface};
 #[cfg(feature = "full")]
-use nimiq_blockchain::{Blockchain, CHUNK_SIZE};
+use nimiq_blockchain::{Blockchain, Keccak256ProofError, CHUNK_SIZE};
 #[cfg(feature = "full")]
 use nimiq_blockchain_interface::BlockchainError;
 use nimiq_blockchain_interface::{AbstractBlockchain, Direction};
@@ -693,6 +693,46 @@ impl<N: Network> Handle<N, Arc<RwLock<Blockchain>>> for RequestTransactionsProof
     }
 }
 
+#[cfg(feature = "full")]
+impl<N: Network> Handle<N, Arc<RwLock<Blockchain>>> for RequestKeccak256TransactionProof {
+    fn handle(
+        &self,
+        _peer_id: N::PeerId,
+        blockchain: &Arc<RwLock<Blockchain>>,
+    ) -> Result<ResponseKeccak256TransactionProof, ResponseKeccak256TransactionProofError> {
+        let served = blockchain
+            .read()
+            .get_keccak256_transaction_proof(&self.hash, self.block_number)
+            .map_err(|error| match error {
+                Keccak256ProofError::Disabled | Keccak256ProofError::NoHistoryIndex => {
+                    ResponseKeccak256TransactionProofError::NotSupported
+                }
+                Keccak256ProofError::NotAMacroBlock(number) => {
+                    ResponseKeccak256TransactionProofError::NotAMacroBlock(number)
+                }
+                Keccak256ProofError::BlockNotFound(number) => {
+                    ResponseKeccak256TransactionProofError::BlockNotFound(number)
+                }
+                Keccak256ProofError::TransactionNotFound(_)
+                | Keccak256ProofError::NotInTreeAt(..) => {
+                    ResponseKeccak256TransactionProofError::TransactionNotFound
+                }
+                Keccak256ProofError::EmptyTree(_)
+                | Keccak256ProofError::NotProvable
+                | Keccak256ProofError::ProofFailed => {
+                    ResponseKeccak256TransactionProofError::CouldntProveInclusion
+                }
+            })?;
+
+        Ok(ResponseKeccak256TransactionProof {
+            proof: served.proof,
+            root: served.root,
+            block: served.block,
+        })
+    }
+}
+
+#[cfg(feature = "full")]
 impl RequestTransactionReceiptsByAddress {
     const MAX_RECEIPTS: u16 = 500;
 }
