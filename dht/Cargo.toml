@@ -21,7 +21,7 @@ time = { version = "0.3" }
 nimiq-blockchain-proxy = { workspace = true, features = ["full"] }
 nimiq-keys = { workspace = true }
 nimiq-network-interface = { workspace = true }
-nimiq-network-libp2p = { workspace = true }
+nimiq-network-libp2p = { workspace = true, features = ["full"] }
 nimiq-serde = { workspace = true }
 nimiq-utils = { workspace = true }
 

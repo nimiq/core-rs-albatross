@@ -5,6 +5,7 @@ mod autonat;
 mod behaviour;
 mod config;
 mod connection_pool;
+#[cfg(feature = "full")]
 pub mod dht;
 pub mod discovery;
 pub mod dispatch;

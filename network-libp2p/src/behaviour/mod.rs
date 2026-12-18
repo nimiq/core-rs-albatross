@@ -1,15 +1,23 @@
+//! The network behaviour of the swarm.
+//!
+//! There are two variants of it, chosen at compile time:
+//! - The full behaviour (feature `full`) additionally contains the AutoNAT client and server and
+//!   the Kademlia DHT. It is needed by nodes that publish or look up validator records.
+//! - The light behaviour leaves those out, so that light clients like the web-client neither
+//!   need nor bundle them.
+//!
+//! Both variants have the same fields for the behaviours they share, so the swarm can use them
+//! the same way.
+
 use std::{iter, sync::Arc};
 
-use libp2p::{
-    autonat::v2 as autonat,
-    connection_limits, gossipsub,
-    kad::{self, store::MemoryStore},
-    ping, request_response,
-    swarm::NetworkBehaviour,
-    Multiaddr, PeerId, StreamProtocol,
-};
+use libp2p::{connection_limits, gossipsub, ping, request_response, Multiaddr, StreamProtocol};
 use parking_lot::RwLock;
 
+#[cfg(feature = "full")]
+pub(crate) use self::full::{Behaviour, BehaviourEvent};
+#[cfg(not(feature = "full"))]
+pub(crate) use self::light::{Behaviour, BehaviourEvent};
 use crate::{
     connection_pool,
     connection_pool::behaviour::Config as PoolConfig,
@@ -18,49 +26,31 @@ use crate::{
     Config,
 };
 
+#[cfg(feature = "full")]
+mod full;
+#[cfg(not(feature = "full"))]
+mod light;
+
 /// Maximum simultaneous libp2p connections per peer
 const MAX_CONNECTIONS_PER_PEER: u32 = 5;
 
-/// Network behaviour.
-/// This is composed of several other behaviours that build a tree of behaviours using
-/// the `NetworkBehaviour` macro and the order of listed behaviours matters.
-/// The first behaviours are behaviours that can close connections before establishing them
-/// such as connection limits and the connection pool. They must be at the top since they
-/// other behaviours such as request-response do not handle well that a connection is
-/// denied in a behaviour that is "after".
-/// See: https://github.com/libp2p/rust-libp2p/pull/4777#discussion_r1389951783.
-#[derive(NetworkBehaviour)]
-pub struct Behaviour {
-    pub connection_limits: connection_limits::Behaviour,
-    pub pool: connection_pool::Behaviour,
-    pub discovery: discovery::Behaviour,
-    pub autonat_server: autonat::server::Behaviour,
-    pub autonat_client: autonat::client::Behaviour,
-    #[cfg(feature = "kad")]
-    pub dht: kad::Behaviour<MemoryStore>,
-    pub gossipsub: gossipsub::Behaviour,
-    pub ping: ping::Behaviour,
-    pub request_response: request_response::Behaviour<MessageCodec>,
+/// The behaviours that both the full and the light behaviour consist of.
+struct CommonBehaviours {
+    connection_limits: connection_limits::Behaviour,
+    pool: connection_pool::Behaviour,
+    discovery: discovery::Behaviour,
+    gossipsub: gossipsub::Behaviour,
+    ping: ping::Behaviour,
+    request_response: request_response::Behaviour<MessageCodec>,
 }
 
-impl Behaviour {
-    pub fn new(
-        config: Config,
+impl CommonBehaviours {
+    fn new(
+        config: &Config,
         contacts: Arc<RwLock<PeerContactBook>>,
         peer_score_params: gossipsub::PeerScoreParams,
-        force_dht_server_mode: bool,
     ) -> Self {
-        let public_key = config.keypair.public();
-        let peer_id = public_key.to_peer_id();
-
-        // DHT behaviour
-        let store = MemoryStore::new(peer_id);
-        #[cfg(feature = "kad")]
-        let mut dht = kad::Behaviour::with_config(peer_id, store, config.kademlia);
-        #[cfg(feature = "kad")]
-        if force_dht_server_mode {
-            dht.set_mode(Some(kad::Mode::Server));
-        }
+        let peer_id = config.keypair.public().to_peer_id();
 
         // Discovery behaviour
         let discovery = discovery::Behaviour::new(
@@ -73,7 +63,7 @@ impl Behaviour {
         let thresholds = gossipsub::PeerScoreThresholds::default();
         let mut gossipsub = gossipsub::Behaviour::new(
             gossipsub::MessageAuthenticity::Author(peer_id),
-            config.gossipsub,
+            config.gossipsub.clone(),
         )
         .expect("Wrong configuration");
         gossipsub
@@ -97,9 +87,9 @@ impl Behaviour {
 
         // Connection pool behaviour
         let pool = connection_pool::Behaviour::new(
-            Arc::clone(&contacts),
+            contacts,
             peer_id,
-            config.seeds,
+            config.seeds.clone(),
             config.discovery.required_services,
             pool_config,
         );
@@ -111,12 +101,6 @@ impl Behaviour {
             iter::once((protocol, request_response::ProtocolSupport::Full)),
             req_res_config,
         );
-
-        // AutoNAT server behaviour
-        let autonat_server = autonat::server::Behaviour::default();
-
-        // AutoNAT client behaviour
-        let autonat_client = autonat::client::Behaviour::default();
 
         // Connection limits behaviour
         let limits = connection_limits::ConnectionLimits::default()
@@ -130,39 +114,17 @@ impl Behaviour {
         let connection_limits = connection_limits::Behaviour::new(limits);
 
         Self {
-            #[cfg(feature = "kad")]
-            dht,
+            connection_limits,
+            pool,
             discovery,
             gossipsub,
             ping,
-            pool,
             request_response,
-            autonat_client,
-            autonat_server,
-            connection_limits,
         }
     }
+}
 
-    /// Adds a peer address into the DHT
-    pub fn add_peer_address(&mut self, peer_id: PeerId, address: Multiaddr) {
-        // Add address to the DHT
-        #[cfg(feature = "kad")]
-        self.dht.add_address(&peer_id, address);
-    }
-
-    /// Removes a peer from the DHT
-    pub fn remove_peer(&mut self, peer_id: PeerId) {
-        #[cfg(feature = "kad")]
-        self.dht.remove_peer(&peer_id);
-    }
-
-    /// Removes a peer address from the DHT
-    pub fn remove_peer_address(&mut self, peer_id: PeerId, address: Multiaddr) {
-        // Remove address from the DHT
-        #[cfg(feature = "kad")]
-        self.dht.remove_address(&peer_id, &address);
-    }
-
+impl Behaviour {
     /// Returns whether an address in `Multiaddr` format is a dialable websocket address
     pub fn is_address_dialable(&self, address: &Multiaddr) -> bool {
         self.discovery.is_address_dialable(address)
