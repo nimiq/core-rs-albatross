@@ -143,11 +143,11 @@ impl ConsensusState {
 /// ### Usage:
 ///
 /// ```js
-/// import init, * as Nimiq from "./pkg/nimiq_web_client.js";
+/// import init, * as Nimiq from "@nimiq/core/web";
 ///
 /// init().then(async () => {
 ///     const config = new Nimiq.ClientConfiguration();
-///     const client = await config.instantiateClient();
+///     const client = await Nimiq.Client.create(config.build());
 ///     // ...
 /// });
 /// ```

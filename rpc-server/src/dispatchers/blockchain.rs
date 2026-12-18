@@ -30,7 +30,7 @@ impl BlockchainDispatcher {
 }
 
 /// Tries to fetch a block given its hash. It has an option to include the transactions in the
-/// block, which defaults to false.
+/// block, which defaults to true on full and history nodes and to false on light nodes.
 /// This function requires the read lock acquisition prior to its execution
 fn get_block_by_hash(
     blockchain: &BlockchainReadProxy,

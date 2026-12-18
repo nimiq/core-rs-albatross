@@ -286,9 +286,9 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<Blake2bHash, (), Self::Error>;
 
-    /// Returns a serialized `update_staker` transaction. You can pay the transaction fee from a basic
-    /// account (by providing the sender wallet) or from the staker account's balance (by not
-    /// providing a sender wallet).
+    /// Returns a serialized `update_staker` transaction. You can pay the transaction fee from a
+    /// basic account (by providing the sender wallet) or from the basic account at the staker's
+    /// address (by not providing a sender wallet).
     async fn create_update_staker_transaction(
         &self,
         sender_wallet: Option<Address>,
@@ -299,9 +299,9 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<String, (), Self::Error>;
 
-    /// Sends a `update_staker` transaction to the network. You can pay the transaction fee from a basic
-    /// account (by providing the sender wallet) or from the staker account's balance (by not
-    /// providing a sender wallet).
+    /// Sends a `update_staker` transaction to the network. You can pay the transaction fee from a
+    /// basic account (by providing the sender wallet) or from the basic account at the staker's
+    /// address (by not providing a sender wallet).
     async fn send_update_staker_transaction(
         &self,
         sender_wallet: Option<Address>,
@@ -312,9 +312,9 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<Blake2bHash, (), Self::Error>;
 
-    /// Returns a serialized `set_active_stake` transaction. You can pay the transaction fee from a basic
-    /// account (by providing the sender wallet) or from the staker account's balance (by not
-    /// providing a sender wallet).
+    /// Returns a serialized `set_active_stake` transaction. You can pay the transaction fee from a
+    /// basic account (by providing the sender wallet) or from the basic account at the staker's
+    /// address (by not providing a sender wallet).
     async fn create_set_active_stake_transaction(
         &self,
         sender_wallet: Option<Address>,
@@ -324,9 +324,9 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<String, (), Self::Error>;
 
-    /// Sends a `set_active_stake` transaction to the network. You can pay the transaction fee from a basic
-    /// account (by providing the sender wallet) or from the staker account's balance (by not
-    /// providing a sender wallet).
+    /// Sends a `set_active_stake` transaction to the network. You can pay the transaction fee from
+    /// a basic account (by providing the sender wallet) or from the basic account at the staker's
+    /// address (by not providing a sender wallet).
     async fn send_set_active_stake_transaction(
         &self,
         sender_wallet: Option<Address>,
@@ -336,9 +336,9 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<Blake2bHash, (), Self::Error>;
 
-    /// Returns a serialized `retire_stake` transaction. You can pay the transaction fee from a basic
-    /// account (by providing the sender wallet) or from the staker account's balance (by not
-    /// providing a sender wallet).
+    /// Returns a serialized `retire_stake` transaction. You can pay the transaction fee from a
+    /// basic account (by providing the sender wallet) or from the basic account at the staker's
+    /// address (by not providing a sender wallet).
     async fn create_retire_stake_transaction(
         &self,
         sender_wallet: Option<Address>,
@@ -348,9 +348,9 @@ pub trait ConsensusInterface {
         validity_start_height: ValidityStartHeight,
     ) -> RPCResult<String, (), Self::Error>;
 
-    /// Sends a `retire_stake` transaction to the network. You can pay the transaction fee from a basic
-    /// account (by providing the sender wallet) or from the staker account's balance (by not
-    /// providing a sender wallet).
+    /// Sends a `retire_stake` transaction to the network. You can pay the transaction fee from a
+    /// basic account (by providing the sender wallet) or from the basic account at the staker's
+    /// address (by not providing a sender wallet).
     async fn send_retire_stake_transaction(
         &self,
         sender_wallet: Option<Address>,
@@ -387,7 +387,8 @@ pub trait ConsensusInterface {
     /// Since JSON doesn't have a primitive for Option (it just has the null primitive), we can't
     /// have a double Option. So we use the following work-around for the signal data:
     /// "" = Set the signal data field to None.
-    /// "0x29a4b..." = Set the signal data field to Some(0x29a4b...).
+    /// "29a4b..." = Set the signal data field to Some(29a4b...).
+    /// The value must be 64 hex characters without a 0x prefix.
     async fn create_new_validator_transaction(
         &self,
         sender_wallet: Address,
@@ -405,7 +406,8 @@ pub trait ConsensusInterface {
     /// Since JSON doesn't have a primitive for Option (it just has the null primitive), we can't
     /// have a double Option. So we use the following work-around for the signal data:
     /// "" = Set the signal data field to None.
-    /// "0x29a4b..." = Set the signal data field to Some(0x29a4b...).
+    /// "29a4b..." = Set the signal data field to Some(29a4b...).
+    /// The value must be 64 hex characters without a 0x prefix.
     async fn send_new_validator_transaction(
         &self,
         sender_wallet: Address,
@@ -424,7 +426,8 @@ pub trait ConsensusInterface {
     /// have a double Option. So we use the following work-around for the signal data:
     /// null = No change in the signal data field.
     /// "" = Change the signal data field to None.
-    /// "0x29a4b..." = Change the signal data field to Some(0x29a4b...).
+    /// "29a4b..." = Change the signal data field to Some(29a4b...).
+    /// The value must be 64 hex characters without a 0x prefix.
     async fn create_update_validator_transaction(
         &self,
         sender_wallet: Address,
@@ -443,7 +446,8 @@ pub trait ConsensusInterface {
     /// have a double Option. So we use the following work-around for the signal data:
     /// null = No change in the signal data field.
     /// "" = Change the signal data field to None.
-    /// "0x29a4b..." = Change the signal data field to Some(0x29a4b...).
+    /// "29a4b..." = Change the signal data field to Some(29a4b...).
+    /// The value must be 64 hex characters without a 0x prefix.
     async fn send_update_validator_transaction(
         &self,
         sender_wallet: Address,
@@ -504,7 +508,8 @@ pub trait ConsensusInterface {
     /// (warm) key. You need to provide the address of a basic account (the sender wallet) to pay
     /// the transaction fee. The `new_signal_data` field is interpreted as follows:
     /// null = Clear the signal data field (set it to None).
-    /// "0x29a4b..." = Set the signal data field to Some(0x29a4b...).
+    /// "29a4b..." = Set the signal data field to Some(29a4b...).
+    /// The value must be 64 hex characters without a 0x prefix.
     /// Note: this *replaces the entire signal data field*, overwriting any protocol version
     /// previously signaled via `create_signal_version_transaction`. Use that method instead if you
     /// only want to update the version while preserving the rest of the signal data.

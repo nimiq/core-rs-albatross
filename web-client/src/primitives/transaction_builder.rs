@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The TransactionBuilder class provides helper methods to easily create standard types of transactions.
-/// It can only be instantiated from a Client with `client.transactionBuilder()`.
+/// All its methods are static, for example `TransactionBuilder.newBasic(...)`.
 #[wasm_bindgen]
 pub struct TransactionBuilder;
 
