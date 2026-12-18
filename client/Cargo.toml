@@ -21,6 +21,9 @@ log = { workspace = true }
 tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "time", "tracing"] }
 tokio-metrics = "0.5"
 
+# Optional global allocator, see the `jemalloc` feature.
+tikv-jemallocator = { version = "0.8", optional = true }
+
 nimiq-time = { workspace = true }
 nimiq-utils = { workspace = true, features = ["spawn"] }
 
@@ -41,3 +44,7 @@ features = [
     "wallet",
     "parallel",
 ]
+
+[features]
+# Replace the system allocator of the client with jemalloc.
+jemalloc = ["dep:tikv-jemallocator"]

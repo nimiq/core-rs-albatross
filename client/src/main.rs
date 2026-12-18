@@ -16,6 +16,14 @@ pub use nimiq::{
 use nimiq_time::interval;
 use nimiq_utils::spawn;
 
+// The system allocator contends when memory is allocated on one thread and
+// freed on another, which is what a multi-threaded Tokio runtime does all the
+// time. It also keeps about twice as much memory resident under load. This
+// feature replaces it for the whole client.
+#[cfg(feature = "jemalloc")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 async fn main_inner() -> Result<(), Error> {
     // Keep for potential future reactivation
     // initialize_deadlock_detection();
