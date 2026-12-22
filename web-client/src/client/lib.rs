@@ -47,6 +47,7 @@ use crate::{
         block::{PlainBlock, PlainBlockType},
         bls_cache::BlsCache,
         peer_info::{PlainPeerInfo, PlainPeerInfoArrayType},
+        transactions_proof::{self, TransactionsProofType},
     },
     common::{
         address::{Address, AddressAnyArrayType, AddressAnyType},
@@ -755,6 +756,20 @@ impl Client {
                 PlainTransactionDetails::new(&tx, TransactionState::New, None, None, None, None);
             Ok(details)
         }
+    }
+
+    /// Requests a history inclusion proof for 1 to 255 distinct transaction hashes.
+    /// The block number selects the header whose history root covers all requested transactions.
+    /// Use the election block for a completed epoch. Micro blocks must still be
+    /// available locally and may be rebranched until the next macro block.
+    /// Throws if any transaction is missing or the proof or block cannot be verified.
+    #[wasm_bindgen(js_name = getTransactionsProof)]
+    pub async fn get_transactions_proof(
+        &self,
+        hashes: Vec<String>,
+        #[wasm_bindgen(js_name = blockNumber)] block_number: u32,
+    ) -> Result<TransactionsProofType, JsError> {
+        transactions_proof::request(&self.inner, hashes, block_number).await
     }
 
     /// Fetches the transaction details for the given transaction hash.

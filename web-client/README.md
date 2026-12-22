@@ -5,6 +5,26 @@ to compile a client to WebAssembly and to run it in a web browser. This is a web
 to be used in web browsers only (no WASI support). It currently supports modern browsers and NodeJS
 as its Javascript environments.
 
+## Transaction inclusion proofs
+
+After the client has synced, request a proof against a specific block's history root.
+
+```ts
+const result = await client.getTransactionsProof([txHash], provingBlockNumber);
+const { blockHash, header, historyRoot, transactions, positions, proof } = result;
+```
+
+Pass 1–255 distinct transaction hashes from one epoch. The proving block must cover
+all of them. Use the epoch's election block once the epoch has ended. In the current
+epoch, prefer a finalized checkpoint. Recent micro blocks can still be rebranched.
+
+The client verifies the block and the inclusion proof. Each `transactions[i]` is a
+serialized historic transaction at leaf `positions[i]`, in request order. The proof
+contains `mmrSize` (node count) and `nodes`. The header contains the exact bytes
+hashed to obtain `blockHash`. All binary values are unprefixed hex strings.
+A missing transaction or unverifiable proof causes the entire request to reject.
+Inclusion alone does not imply successful execution.
+
 ## Running the example
 
 ### Requisites for every OS
