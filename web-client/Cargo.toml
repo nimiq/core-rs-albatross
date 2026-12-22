@@ -74,6 +74,7 @@ nimiq-blockchain-proxy = { workspace = true, default-features = false }
 nimiq-consensus = { workspace = true, default-features = false }
 nimiq-genesis = { workspace = true, default-features = false }
 nimiq-light-blockchain = { workspace = true }
+nimiq-mmr = { workspace = true }
 nimiq-network-interface = { workspace = true }
 nimiq-network-mock = { workspace = true }
 

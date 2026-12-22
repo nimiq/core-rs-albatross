@@ -5192,6 +5192,7 @@ dependencies = [
  "nimiq-keys",
  "nimiq-lib",
  "nimiq-light-blockchain",
+ "nimiq-mmr",
  "nimiq-network-interface",
  "nimiq-network-mock",
  "nimiq-primitives",
