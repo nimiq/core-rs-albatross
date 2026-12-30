@@ -24,13 +24,21 @@ services:
       # cc-rs already prefers clang for wasm targets; set it explicitly to be safe.
       CC_wasm32_unknown_unknown: clang
       CARGO_TARGET_DIR: /repo/target
+      # Never prompt, and never update the lockfile.
+      CI: "true"
+      # By default, pnpm would put its store into the bind-mounted repo.
+      pnpm_config_store_dir: /root/.pnpm-store
     command: ["./scripts/build.sh", "--only", "web,types", "--skip-wasm-opt"]
     volumes:
       - ../../:/repo                                  # repo root -> /repo (dist writes back to host)
       - cargo-registry:/usr/local/cargo/registry      # cache crate downloads between runs
       - cargo-git:/usr/local/cargo/git
       - wasm-target:/repo/target                       # cache build artifacts (and keep host target clean)
-      - extras-node-modules:/repo/web-client/extras/node_modules  # keep node_modules off the host
+      # Keep node_modules off the host. pnpm creates one per workspace package, plus the one in the workspace root.
+      - pnpm-root:/repo/web-client/node_modules
+      - pnpm-dist:/repo/web-client/dist/node_modules
+      - pnpm-example:/repo/web-client/example/node/node_modules
+      - pnpm-extras:/repo/web-client/extras/node_modules
 
   # Static file server with correct .mjs / .wasm MIME types (Caddy handles both natively).
   serve:
@@ -45,4 +53,7 @@ volumes:
   cargo-registry:
   cargo-git:
   wasm-target:
-  extras-node-modules:
+  pnpm-root:
+  pnpm-dist:
+  pnpm-example:
+  pnpm-extras:

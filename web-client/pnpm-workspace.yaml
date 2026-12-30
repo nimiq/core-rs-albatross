@@ -1,0 +1,13 @@
+packages:
+  - dist
+  - example/node
+  - extras
+
+# None of these packages need their install scripts, because they come with prebuilt binaries.
+# (The one of es5-ext only prints a message.)
+allowBuilds:
+  bufferutil: false
+  dprint: false
+  es5-ext: false
+  esbuild: false
+  utf-8-validate: false

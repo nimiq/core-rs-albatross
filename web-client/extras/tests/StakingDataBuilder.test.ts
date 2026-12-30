@@ -7,6 +7,7 @@ describe('StakingDataBuilder', () => {
 
         const data = StakingDataBuilder.createStaker(delegation);
 
+        // dprint-ignore
         expect(data).toEqual(new Uint8Array([
             0x05, // Create Staker
             0x01, // Option::Some
@@ -28,6 +29,7 @@ describe('StakingDataBuilder', () => {
     });
 
     it('can set a proof on data', () => {
+        // dprint-ignore
         const data = new Uint8Array([
             0x05, // Create Staker
             0x01, // Option::Some
@@ -55,6 +57,7 @@ describe('StakingDataBuilder', () => {
 
         const newData = StakingDataBuilder.setProof(data, proof);
 
+        // dprint-ignore
         expect(newData).toEqual(new Uint8Array([
             0x05, // Create Staker
             0x01, // Option::Some
@@ -75,5 +78,5 @@ describe('StakingDataBuilder', () => {
             0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB,
             0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB,
         ]));
-    })
+    });
 });

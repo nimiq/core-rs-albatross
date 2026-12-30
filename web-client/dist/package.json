@@ -55,9 +55,9 @@
     "proof-of-stake"
   ],
   "dependencies": {
-    "comlink": "^4.4.1",
-    "websocket": "^1.0.34",
-    "vite-plugin-wasm": "^3.5.0"
+    "comlink": "^4.4.2",
+    "vite-plugin-wasm": "^3.6.0",
+    "websocket": "^1.0.35"
   },
   "peerDependencies": {
     "vite": ">=5.0.0"

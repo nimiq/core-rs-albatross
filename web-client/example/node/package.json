@@ -4,6 +4,6 @@
   "main": "index.js",
   "module": "index.mjs",
   "dependencies": {
-    "@nimiq/core": "link:../../dist"
+    "@nimiq/core": "workspace:*"
   }
 }

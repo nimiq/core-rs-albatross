@@ -1,5 +1,5 @@
 // A minimal consumer of the published @nimiq/core types, typechecked with the tsconfig.json in this directory.
-// Run `yarn test:types` after building the types and the lib (see scripts/build.sh).
+// Run `pnpm test:types` after building the types and the lib (see scripts/build.sh).
 
 // The main entry (resolves to types/bundler.d.ts).
 import type { Client, PlainClientConfiguration } from '@nimiq/core';

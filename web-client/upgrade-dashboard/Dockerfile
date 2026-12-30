@@ -22,13 +22,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends clang \
     && rm -rf /var/lib/apt/lists/*
 
-# node/npm + yarn are needed by build.sh's launcher/lib steps (tsup), so that the full
+# node/npm + pnpm are needed by build.sh's launcher/lib steps (tsup), so that the full
 # dist is regenerated consistently. They live only in this image.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && npm install -g yarn
+    && npm install -g pnpm@12.31.0
 
 RUN rustup target add wasm32-unknown-unknown
 

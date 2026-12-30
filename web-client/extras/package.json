@@ -6,14 +6,14 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@nimiq/core": "link:../dist",
-    "comlink": "^4.4.1"
+    "@nimiq/core": "workspace:*",
+    "comlink": "^4.4.2"
   },
   "devDependencies": {
-    "@types/node": "^22.7.5",
-    "dprint": "^0.47.0",
+    "@types/node": "^26.6.12",
+    "dprint": "^0.67.2",
     "tsup": "^9.0.0",
-    "typescript": "~6.0.3",
-    "vitest": "^4.1.11"
+    "typescript": "npm:typescript-native-bridge@6.0.3-tsgo.7.1.2.bridge.3",
+    "vitest": "^5.1.2"
   }
 }

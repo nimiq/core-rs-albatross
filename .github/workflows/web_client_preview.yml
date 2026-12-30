@@ -32,6 +32,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@${{ steps.wasm-bindgen.outputs.version }}
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web-client/package.json
       - name: Build package
         working-directory: ./web-client
         run: ./scripts/build.sh
