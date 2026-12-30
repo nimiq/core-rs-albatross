@@ -5,6 +5,6 @@
     "typeLiteral.separatorKind": "comma"
   },
   "plugins": [
-    "https://plugins.dprint.dev/typescript-0.91.1.wasm"
+    "https://plugins.dprint.dev/typescript-0.104.2.wasm"
   ]
 }
