@@ -6,7 +6,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@nimiq/core": "link:../dist",
+    "@nimiq/core": "workspace:*",
     "comlink": "^4.4.1"
   },
   "devDependencies": {

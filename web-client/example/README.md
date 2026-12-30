@@ -21,10 +21,10 @@ From the `web-client` directory (one up), you need to run
 to build the WASM files. Then go into `example/node` and run
 
 ```sh
-yarn
+pnpm install
 ```
 
-to install the dependencies. Other package managers will also work.
+to install the dependencies.
 
 Once installation finishes, run the CommonJS example with
 
