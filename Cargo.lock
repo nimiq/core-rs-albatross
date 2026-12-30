@@ -4739,6 +4739,8 @@ dependencies = [
  "nimiq-keys",
  "nimiq-primitives",
  "nimiq-serde",
+ "nimiq-test-log",
+ "nimiq-test-utils",
  "nimiq-transaction",
  "nimiq-vrf",
  "serde",

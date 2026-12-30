@@ -35,10 +35,13 @@ nimiq-jsonrpc-client = { workspace = true }
 nimiq-jsonrpc-core = { workspace = true }
 nimiq-jsonrpc-derive = { workspace = true }
 nimiq-keys = { workspace = true, features = ["serde-derive"] }
-nimiq-primitives = { workspace = true, features = ["coin", "account", "serde-derive"] }
+nimiq-primitives = { workspace = true, features = ["coin", "account", "serde-derive", "tendermint"] }
 nimiq-serde = { workspace = true }
 nimiq-transaction = { workspace = true }
 nimiq-vrf = { workspace = true, features = ["serde-derive"] }
 
 [dev-dependencies]
 serde_json = "1.0"
+
+nimiq-test-log = { workspace = true }
+nimiq-test-utils = { workspace = true }

@@ -201,7 +201,9 @@ impl ParsedItemStruct {
             | "Ed25519Signature"
             | "String"
             | "VrfSeed" => Value::String("string".into()),
-            "u8" | "u16" | "u32" | "u64" | "usize" | "Coin" => Value::String("number".into()),
+            "u8" | "u16" | "u32" | "u64" | "usize" | "Coin" | "TendermintStep" => {
+                Value::String("number".into())
+            }
             "bool" => Value::String("boolean".into()),
             "BitSet" => Value::String("array".into()),
             "AccountAdditionalFields"

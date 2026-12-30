@@ -17,7 +17,7 @@ use nimiq_collections::BitSet;
 use nimiq_hash::{Blake2bHash, Blake2sHash, Hash};
 use nimiq_keys::{Address, Ed25519PublicKey, Ed25519Signature, PrivateKey};
 use nimiq_primitives::{
-    coin::Coin, networks::NetworkId, policy::Policy, slots_allocation::Validators,
+    coin::Coin, networks::NetworkId, policy::Policy, slots_allocation::Validators, TendermintStep,
 };
 use nimiq_serde::Serialize as NimiqSerialize;
 use nimiq_transaction::{
@@ -148,6 +148,7 @@ pub struct Block {
     pub extra_data: Vec<u8>,
     pub state_hash: Blake2bHash,
     pub body_hash: Blake2sHash,
+    pub diff_hash: Blake2bHash,
     pub history_hash: Blake2bHash,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +165,9 @@ pub enum BlockAdditionalFields {
     Macro {
         is_election_block: bool,
 
+        /// The round this block was first proposed in. The round it was decided in is part of the
+        /// justification and can be a later one.
+        round: u32,
         parent_election_hash: Blake2bHash,
 
         // None if not an election block.
@@ -247,10 +251,12 @@ impl Block {
             extra_data: macro_block.header.extra_data,
             state_hash: macro_block.header.state_root,
             body_hash: macro_block.header.body_root,
+            diff_hash: macro_block.header.diff_root,
             history_hash: macro_block.header.history_root,
             transactions,
             additional_fields: BlockAdditionalFields::Macro {
                 is_election_block: Policy::is_election_block_at(block_number),
+                round: macro_block.header.round,
                 parent_election_hash: macro_block.header.parent_election_hash,
                 interlink: macro_block.header.interlink,
                 slots,
@@ -320,6 +326,7 @@ impl Block {
             extra_data: micro_block.header.extra_data,
             state_hash: micro_block.header.state_root,
             body_hash: micro_block.header.body_root,
+            diff_hash: micro_block.header.diff_root,
             history_hash: micro_block.header.history_root,
             transactions,
             additional_fields: BlockAdditionalFields::Micro {
@@ -425,7 +432,10 @@ pub struct Slots {
     pub first_slot_number: u16,
     pub num_slots: u16,
     pub validator: Address,
+    /// The BLS voting key of the validator.
     pub public_key: CompressedPublicKey,
+    /// The Ed25519 signing key of the validator.
+    pub signing_key: Ed25519PublicKey,
 }
 
 impl Slots {
@@ -438,6 +448,7 @@ impl Slots {
                 num_slots: validator.num_slots(),
                 validator: validator.address.clone(),
                 public_key: validator.voting_key.compressed().clone(),
+                signing_key: validator.signing_key,
             })
         }
 
@@ -478,6 +489,92 @@ impl From<nimiq_block::EquivocationProof> for EquivocationProof {
     }
 }
 
+/// The header of a micro block. The fields are named as in [`Block`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicroHeader {
+    pub network: NetworkId,
+    pub version: u16,
+    pub number: u32,
+    pub timestamp: u64,
+    pub parent_hash: Blake2bHash,
+    pub seed: VrfSeed,
+    #[serde(with = "crate::serde_helpers::hex")]
+    pub extra_data: Vec<u8>,
+    pub state_hash: Blake2bHash,
+    pub body_hash: Blake2sHash,
+    pub diff_hash: Blake2bHash,
+    pub history_hash: Blake2bHash,
+}
+
+impl From<nimiq_block::MicroHeader> for MicroHeader {
+    fn from(header: nimiq_block::MicroHeader) -> Self {
+        Self {
+            network: header.network,
+            version: header.version,
+            number: header.block_number,
+            timestamp: header.timestamp,
+            parent_hash: header.parent_hash,
+            seed: header.seed,
+            extra_data: header.extra_data,
+            state_hash: header.state_root,
+            body_hash: header.body_root,
+            diff_hash: header.diff_root,
+            history_hash: header.history_root,
+        }
+    }
+}
+
+/// The header of a macro block. The fields are named as in [`Block`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroHeader {
+    pub network: NetworkId,
+    pub version: u16,
+    pub number: u32,
+    pub round: u32,
+    pub timestamp: u64,
+    pub parent_hash: Blake2bHash,
+    pub parent_election_hash: Blake2bHash,
+    // None if not an election block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interlink: Option<Vec<Blake2bHash>>,
+    pub seed: VrfSeed,
+    #[serde(with = "crate::serde_helpers::hex")]
+    pub extra_data: Vec<u8>,
+    pub state_hash: Blake2bHash,
+    pub body_hash: Blake2sHash,
+    pub diff_hash: Blake2bHash,
+    pub history_hash: Blake2bHash,
+    // None if not an election block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slots: Option<Vec<Slots>>,
+    pub next_batch_initial_punished_set: BitSet,
+}
+
+impl From<nimiq_block::MacroHeader> for MacroHeader {
+    fn from(header: nimiq_block::MacroHeader) -> Self {
+        Self {
+            network: header.network,
+            version: header.version,
+            number: header.block_number,
+            round: header.round,
+            timestamp: header.timestamp,
+            parent_hash: header.parent_hash,
+            parent_election_hash: header.parent_election_hash,
+            interlink: header.interlink,
+            seed: header.seed,
+            extra_data: header.extra_data,
+            state_hash: header.state_root,
+            body_hash: header.body_root,
+            diff_hash: header.diff_root,
+            history_hash: header.history_root,
+            slots: header.validators.map(Slots::from_slots),
+            next_batch_initial_punished_set: header.next_batch_initial_punished_set,
+        }
+    }
+}
+
 /// Struct representing a fork proof. A fork proof proves that a given validator created or
 /// continued a fork. For this it is enough to provide two different headers, with the same block
 /// number, signed by the same validator.
@@ -485,14 +582,25 @@ impl From<nimiq_block::EquivocationProof> for EquivocationProof {
 #[serde(rename_all = "camelCase")]
 pub struct ForkProof {
     pub block_number: u32,
+    pub validator_address: Address,
+    /// The hashes of `header1` and `header2`.
     pub hashes: [Blake2bHash; 2],
+    pub header1: MicroHeader,
+    pub header2: MicroHeader,
+    pub justification1: Ed25519Signature,
+    pub justification2: Ed25519Signature,
 }
 
 impl From<nimiq_block::ForkProof> for ForkProof {
     fn from(fork_proof: nimiq_block::ForkProof) -> Self {
         Self {
             block_number: fork_proof.block_number(),
+            validator_address: fork_proof.validator_address().clone(),
             hashes: [fork_proof.header1_hash(), fork_proof.header2_hash()],
+            header1: fork_proof.header1().clone().into(),
+            header2: fork_proof.header2().clone().into(),
+            justification1: fork_proof.justification1().clone(),
+            justification2: fork_proof.justification2().clone(),
         }
     }
 }
@@ -503,17 +611,38 @@ impl From<nimiq_block::ForkProof> for ForkProof {
 #[serde(rename_all = "camelCase")]
 pub struct DoubleProposalProof {
     pub block_number: u32,
+    pub validator_address: Address,
+    /// The round both proposals were made in. The headers contain the round they were first
+    /// proposed in, which can be an earlier one.
+    pub round: u32,
+    /// The hashes of `header1` and `header2`.
     pub hashes: [Blake2bHash; 2],
+    pub header1: MacroHeader,
+    pub header2: MacroHeader,
+    pub valid_round1: Option<u32>,
+    pub valid_round2: Option<u32>,
+    pub justification1: Ed25519Signature,
+    pub justification2: Ed25519Signature,
 }
 
 impl From<nimiq_block::DoubleProposalProof> for DoubleProposalProof {
     fn from(double_proposal_proof: nimiq_block::DoubleProposalProof) -> Self {
+        let proposal1 = double_proposal_proof.proposal1();
+        let proposal2 = double_proposal_proof.proposal2();
         Self {
             block_number: double_proposal_proof.block_number(),
+            validator_address: double_proposal_proof.validator_address().clone(),
+            round: double_proposal_proof.round(),
             hashes: [
                 double_proposal_proof.header1_hash(),
                 double_proposal_proof.header2_hash(),
             ],
+            header1: proposal1.proposal.clone().into(),
+            header2: proposal2.proposal.clone().into(),
+            valid_round1: proposal1.valid_round,
+            valid_round2: proposal2.valid_round,
+            justification1: double_proposal_proof.justification1().clone(),
+            justification2: double_proposal_proof.justification2().clone(),
         }
     }
 }
@@ -523,13 +652,31 @@ impl From<nimiq_block::DoubleProposalProof> for DoubleProposalProof {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoubleVoteProof {
+    pub network: NetworkId,
     pub block_number: u32,
+    pub validator_address: Address,
+    pub round: u32,
+    pub step: TendermintStep,
+    /// The hash of the first proposal voted for, or `None` for a vote against all proposals.
+    pub proposal_hash1: Option<Blake2sHash>,
+    /// The hash of the second proposal voted for, or `None` for a vote against all proposals.
+    pub proposal_hash2: Option<Blake2sHash>,
+    pub sig1: MultiSignature,
+    pub sig2: MultiSignature,
 }
 
 impl From<nimiq_block::DoubleVoteProof> for DoubleVoteProof {
     fn from(double_vote_proof: nimiq_block::DoubleVoteProof) -> Self {
         Self {
+            network: double_vote_proof.network(),
             block_number: double_vote_proof.block_number(),
+            validator_address: double_vote_proof.validator_address().clone(),
+            round: double_vote_proof.round(),
+            step: double_vote_proof.step(),
+            proposal_hash1: double_vote_proof.proposal_hash1().cloned(),
+            proposal_hash2: double_vote_proof.proposal_hash2().cloned(),
+            sig1: double_vote_proof.multisig1(),
+            sig2: double_vote_proof.multisig2(),
         }
     }
 }

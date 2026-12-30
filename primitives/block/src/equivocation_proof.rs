@@ -18,7 +18,7 @@ use nimiq_transaction::{
 };
 use thiserror::Error;
 
-use crate::{multisig::checked_signer_slots, MacroHeader, MicroHeader};
+use crate::{multisig::checked_signer_slots, MacroHeader, MicroHeader, MultiSignature};
 
 /// An equivocation proof proves that a validator misbehaved.
 ///
@@ -246,6 +246,22 @@ impl ForkProof {
     pub fn block_number(&self) -> u32 {
         self.header1.block_number
     }
+    /// Header number 1.
+    pub fn header1(&self) -> &MicroHeader {
+        &self.header1
+    }
+    /// Header number 2.
+    pub fn header2(&self) -> &MicroHeader {
+        &self.header2
+    }
+    /// Justification for header number 1.
+    pub fn justification1(&self) -> &SchnorrSignature {
+        &self.justification1
+    }
+    /// Justification for header number 2.
+    pub fn justification2(&self) -> &SchnorrSignature {
+        &self.justification2
+    }
     /// Hash of header number 1.
     pub fn header1_hash(&self) -> Blake2bHash {
         self.header1.hash()
@@ -398,6 +414,22 @@ impl DoubleProposalProof {
     pub fn round(&self) -> u32 {
         self.proposal1.round
     }
+    /// Proposal number 1.
+    pub fn proposal1(&self) -> &TendermintProposal<MacroHeader> {
+        &self.proposal1
+    }
+    /// Proposal number 2.
+    pub fn proposal2(&self) -> &TendermintProposal<MacroHeader> {
+        &self.proposal2
+    }
+    /// Justification for proposal number 1.
+    pub fn justification1(&self) -> &SchnorrSignature {
+        &self.justification1
+    }
+    /// Justification for proposal number 2.
+    pub fn justification2(&self) -> &SchnorrSignature {
+        &self.justification2
+    }
     /// Hash of header number 1.
     pub fn header1_hash(&self) -> Blake2bHash {
         self.proposal1.proposal.hash()
@@ -541,6 +573,28 @@ impl DoubleVoteProof {
     /// Tendermint step in which the offense occurred.
     pub fn step(&self) -> TendermintStep {
         self.tendermint_id.step
+    }
+    /// Hash of proposal number 1.
+    pub fn proposal_hash1(&self) -> Option<&Blake2sHash> {
+        self.proposal_hash1.as_ref()
+    }
+    /// Hash of proposal number 2.
+    pub fn proposal_hash2(&self) -> Option<&Blake2sHash> {
+        self.proposal_hash2.as_ref()
+    }
+    /// Aggregate signature and signers for proposal 1.
+    pub fn multisig1(&self) -> MultiSignature {
+        MultiSignature {
+            signature: self.signature1.clone(),
+            signers: self.signers1.clone(),
+        }
+    }
+    /// Aggregate signature and signers for proposal 2.
+    pub fn multisig2(&self) -> MultiSignature {
+        MultiSignature {
+            signature: self.signature2.clone(),
+            signers: self.signers2.clone(),
+        }
     }
 
     /// Verify the validity of a double vote proof.
